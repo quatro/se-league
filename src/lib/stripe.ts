@@ -132,6 +132,13 @@ export function chargeSavedCard(p: { customer: string; paymentMethod: string; ce
   }, p.idempotencyKey, p.mode)
 }
 
+/** Refund part or all of a payment back to the card it came from. */
+export function refundPayment(p: { paymentIntent: string; cents: number; reason: string; metadata: Record<string, string>; idempotencyKey: string; mode?: StripeMode }) {
+  return api<{ id: string; status: string; amount: number }>('POST', '/refunds', {
+    payment_intent: p.paymentIntent, amount: p.cents, metadata: { ...p.metadata, why: p.reason },
+  }, p.idempotencyKey, p.mode)
+}
+
 /** Create the webhook endpoint in the Stripe account (setup script); returns its signing secret. */
 export function createWebhookEndpoint(url: string, mode?: StripeMode) {
   return api<{ id: string; secret: string }>('POST', '/webhook_endpoints', {

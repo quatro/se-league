@@ -10,7 +10,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const money = (c) => `$${(c / 100).toFixed(c % 100 ? 2 : 0)}`;
 const slug = decodeURIComponent(location.pathname.split('/')[2] || '');
 const DRAFT = `reg-draft-${slug}`;
-let C = null, nextId = 1, payPlan = false, payDay = null, planKind = 'thirds';
+let C = null, nextId = 1, payPlan = false, payDay = null, planKind = 'thirds', depositDefaulted = false;
 
 async function call(method, url, body) {
   const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
@@ -427,7 +427,7 @@ function renderPlayer(sec) {
   const prog = sec.querySelector('.programs');
   prog.innerHTML = age == null ? '<p class="note">Enter a birthdate to see the divisions this player can join.</p>'
     : ok.length ? `<b style="font-size:.88rem">Division${foldDiv(sec, ok, cur) ? ' <button type="button" class="linkbtn" data-alldiv>Change</button>' : ''}</b>${ok.filter((o) => !foldDiv(sec, ok, cur) || o.id === cur).map((o) => `<label><input type="radio" name="program-${sec.dataset.pid}" data-program value="${esc(o.id)}" ${o.id === cur || ok.length === 1 ? 'checked' : ''}>
-        <span><b>${esc(o.name)} ${shutFor(o, matchOf(sec)) ? '<span class="pill wait">Full</span>' : fullFor(o, matchOf(sec)) ? '<span class="pill wait">Full — line</span>' : waitsFor(sec, o) ? '<span class="pill wait">Line</span>' : o.left != null && !holdsSeat(sec, o) ? `<span class="pill wait">${o.left} left</span>` : ''}</b>${o.description ? `<span class="sub">${esc(o.description)}</span>` : ''}</span></label>`).join('')}`
+        <span><b>${esc(o.name)} ${shutFor(o, matchOf(sec)) ? '<span class="pill wait">Full</span>' : fullFor(o, matchOf(sec)) ? '<span class="pill wait">Waitlist</span>' : waitsFor(sec, o) ? '<span class="pill wait">Waitlist</span>' : o.left != null && !holdsSeat(sec, o) ? `<span class="pill wait">${o.left} left</span>` : ''}</b>${o.description ? `<span class="sub">${esc(o.description)}</span>` : ''}</span></label>`).join('')}`
       : `<p class="err-text">No ${C.campaign.year} division fits league age ${age}.</p>`;
   // Only one division showing and it's picked: a slim line, not a big option box.
   prog.classList.toggle('one', age != null && isReturner(sec) && prog.querySelectorAll('[data-program]').length === 1 && !!prog.querySelector('[data-program]:checked'));
@@ -451,7 +451,7 @@ function renderPlayer(sec) {
   const prevQ = Object.fromEntries(its.map((i) => [i.id, qty(i)]));
   // Required fees need no answer: one line. The add-ons they can choose get a row each.
   const req = its.filter((i) => i.required), opt = its.filter((i) => !i.required);
-  sec.querySelector('.items').innerHTML = its.length ? `<b style="font-size:.88rem">Fees &amp; add-ons${waits ? ' <span class="sub">(charged only if a spot opens up)</span>' : ''}</b>`
+  sec.querySelector('.items').innerHTML = its.length ? `<b style="font-size:.88rem">Fees &amp; add-ons${waits && !C.campaign.lineDeposit ? ' <span class="sub">(charged only if a spot opens up)</span>' : ''}</b>`
     + (req.length ? `<div class="itemrow reqrow"><div><span class="sub">Included:</span> ${req.map((i) => `${esc(i.name)} <span class="sub">${money(i.price_cents)}</span>`).join('<span class="dotsep">·</span>')}</div><span class="price">${money(req.reduce((a, i) => a + i.price_cents, 0))}</span></div>` : '')
     + opt.map((i) => `<div class="itemrow"><div><b>${esc(i.name)}</b>${i.required ? ' <span class="sub">required</span>' : ''}${i.description ? `<div class="sub">${esc(i.description)}</div>` : ''}</div>
       <div class="row" style="flex-wrap:nowrap">${i.required ? '<span class="sub">×1</span>' : i.max_qty > 1
@@ -514,6 +514,7 @@ function readForm() {
   return {
     guardian: { firstName: v('gFirst'), lastName: v('gLast'), email: v('gEmail'), phone: v('gPhone'), address: v('gAddress'), city: v('gCity'), state: v('gState'), zip: v('gZip') },
     answers, players: [...document.querySelectorAll('.player')].map(readPlayer), plan: payPlan, payDay: payPlan ? dayFor() ?? undefined : undefined, planKind: payPlan && C.plan?.downCents ? planKind : undefined,
+    newAck: !$('newNote').hidden && !!$('newAck')?.checked,
   };
 }
 
@@ -571,12 +572,14 @@ function linePos(sec, o) {
 }
 function lineNote(sec, o, first) {
   const pos = linePos(sec, o), F = esc(first.charAt(0).toUpperCase() + first.slice(1));
-  const head = pos ? `<b>${esc(o.name)} is full with returning players right now — ${F} would be #${pos} in line.</b>` : `<b>${esc(o.name)} is full for ${C.campaign.year} — but you can still sign up.</b>`;
-  if (!lineCard()) return `${head}${C.campaign.lineMessage ? `<span class="linemsg">${esc(C.campaign.lineMessage)}</span>` : ''} ${F} will join the waitlist in the order families register. Nothing is charged today. If a spot opens, we’ll email you a link to pay and claim it.`;
-  const msg = C.campaign.lineMessage ? `<span class="linemsg">${esc(C.campaign.lineMessage)}</span>` : '';
+  const head = pos ? `<b>${F} will join the ${esc(o.name)} waitlist at #${pos}.</b>` : `<b>${F} will join the ${esc(o.name)} waitlist.</b>`;
+  if (C.campaign.lineDeposit) return `${head} Your payment today holds ${F}’s place in line${C.plan?.downCents ? ` — just ${money(C.plan.downCents)} is enough, or pay more if you like` : ''}. If we’re unable to place ${F}, we’ll refund you in full.`;
+  if (!lineCard()) return `${head}${C.campaign.lineMessage && !C.campaign.newNotice ? `<span class="linemsg">${esc(C.campaign.lineMessage)}</span>` : ''} Families are added in the order they register, and nothing is charged today. If a spot opens, we’ll email you a link to pay and claim it.`;
+  // The waitlist note (shown above the pay button) says it all when the league has written one.
+  const msg = C.campaign.lineMessage && !C.campaign.newNotice ? `<span class="linemsg">${esc(C.campaign.lineMessage)}</span>` : '';
   const charge = `Save your card today — it’s charged only when ${F} gets in, and we’ll email you when that happens.`;
   if (pos && pos <= o.line.likely) return `${head}${msg} We anticipate having room for ${F}. ${charge}`;
-  if (pos) return `${head}${msg} We can’t promise a spot that far down the line, but we’ll hold ${F}’s place in case more open up. Nothing is charged unless ${F} gets in.`;
+  if (pos) return `${head}${msg} We’re working to make room for as many players as we can, and we’ll hold ${F}’s place. Nothing is charged unless ${F} gets in.`;
   return `${head}${msg} ${charge}`;
 }
 function playerCost(sec, p) {
@@ -589,6 +592,8 @@ function playerCost(sec, p) {
     if (q) lines.push({ name: i.name + (q > 1 ? ` ×${q}` : ''), cents: q * i.price_cents });
   }
   const sum = lines.reduce((t, l) => t + l.cents, 0);
+  // On the waitlist with a deposit: they pay today (at least the plan minimum) to hold their place.
+  if (waitsFor(sec, o) && C.campaign.lineDeposit) return { o, lines, total: sum, waits: true, deposit: true, pos: linePos(sec, o) };
   // In line: nothing today; with a card saved, this is what's charged if they get in.
   if (waitsFor(sec, o)) return lineCard() ? { o, lines, total: 0, later: sum, waits: true, pos: linePos(sec, o) } : { o, lines: [], total: 0, waits: true, pos: linePos(sec, o) };
   return { o, lines, total: sum, waits: false };
@@ -742,7 +747,7 @@ const shortDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', 
 /* ---------- summary ---------- */
 function renderSummary() {
   const data = readForm(), secs = cards();
-  let total = 0, waiting = 0, later = 0, payers = 0;
+  let total = 0, waiting = 0, later = 0, payers = 0, deposits = 0;
   const blocks = [], names = [];
   data.players.forEach((p, n) => {
     const sec = secs[n], cost = playerCost(sec, p);
@@ -750,14 +755,16 @@ function renderSummary() {
     const name = `${p.firstName} ${p.lastName}`.trim() || `Player ${n + 1}`;
     names.push(p.firstName || `Player ${n + 1}`);
     total += cost.total;
-    if (cost.total > 0 && !cost.waits) payers++;
+    if (cost.total > 0 && (!cost.waits || cost.deposit)) payers++;
+    if (cost.deposit) deposits++;
     later += cost.later || 0;
-    if (cost.waits) waiting++;
-    blocks.push(`<li class="sumplayer"><button type="button" class="sumname" data-open="${n}"><b>${esc(name)}</b><span>${cost.o ? (cost.waits ? (cost.later ? money(cost.later) : '$0') : money(cost.total)) : '—'}</span></button>
+    if (cost.waits && !cost.deposit) waiting++;
+    blocks.push(`<li class="sumplayer"><button type="button" class="sumname" data-open="${n}"><b>${esc(name)}</b><span>${cost.o ? (cost.waits && !cost.deposit ? (cost.later ? money(cost.later) : '$0') : money(cost.total)) : '—'}</span></button>
       <div class="sub">${cost.o ? esc(cost.o.name) : 'Pick a division'}${cost.waits ? ` · <span class="pill wait">${cost.pos ? `#${cost.pos} in line` : 'in line'}</span>` : ''}${sec._need?.length && !cost.waits ? ' · <span class="needtxt">needs info</span>' : ''}</div>
       ${cost.lines.length ? `<ul class="sumlines">${cost.lines.map((l) => `<li><span>${esc(l.name)}</span><span>${money(l.cents)}</span></li>`).join('')}</ul>` : ''}</li>`);
   });
   const count = data.players.length;
+  renderNewNote(secs, data);
   $('summary').innerHTML = `<ul class="sumlist">${blocks.join('')}</ul>
     <div class="sumtotal"><span id="sumTotalLabel">Total today</span><span>${money(total)}</span></div>
     <div class="sumtotal sumdue" id="sumDue" hidden></div>
@@ -767,6 +774,8 @@ function renderSummary() {
   $('sumCount').textContent = `${count} player${count === 1 ? '' : 's'}`;
   // Pay in full, or split it (when the league offers a plan for this total).
   lastPayers = payers;
+  // Joining the waitlist: suggest just the minimum today (they can pay more). Only the first time, so their own choice sticks.
+  if (deposits && C.plan?.downCents && !depositDefaulted) { depositDefaulted = true; payPlan = true; planKind = 'down'; }
   const sched = planSchedule(total);
   if (!sched) payPlan = false;
   $('payChoice').hidden = !sched;
@@ -806,6 +815,26 @@ function renderSummary() {
   try { localStorage.setItem(DRAFT, JSON.stringify(data)); } catch { /* private mode */ }
 }
 
+/* ---------- the waitlist: a family whose player will join it reads how that works before saving a card ---------- */
+function noteHtml(text) {
+  return text.split(/\n\s*\n/).map((para) => {
+    const lines = para.split('\n').map((l) => l.trim()).filter(Boolean);
+    const bullets = lines.filter((l) => /^[-•]\s/.test(l)), head = lines.filter((l) => !/^[-•]\s/.test(l));
+    return (head.length ? `<p>${head.map(esc).join('<br>')}</p>` : '') + (bullets.length ? `<ul>${bullets.map((l) => `<li>${esc(l.replace(/^[-•]\s+/, ''))}</li>`).join('')}</ul>` : '');
+  }).join('');
+}
+function renderNewNote(secs, data) {
+  const box = $('newNote'), text = C.campaign.newNotice || '';
+  // Only players who'll actually join the waitlist when this registration goes through.
+  const who = text ? data.players.map((p, n) => ({ p, cost: playerCost(secs[n], p) })).filter((x) => x.cost.o && x.cost.waits).map((x) => x.p.firstName || 'your player') : [];
+  box.hidden = !who.length;
+  if (!who.length) return;
+  const names = who.length === 1 ? who[0] : `${who.slice(0, -1).join(', ')} and ${who.at(-1)}`;
+  const html = `<h3>Please read: joining the waitlist</h3>${noteHtml(text)}
+    <label class="newack"><input type="checkbox" id="newAck"> <span>I understand that ${esc(names)} will be on the waitlist, and registered only if a spot opens.</span></label>`;
+  if (box.dataset.html !== html) { const was = !!$('newAck')?.checked; box.innerHTML = html; box.dataset.html = html; $('newAck').checked = was; }
+}
+
 /* ---------- boot ---------- */
 const PSTATUS = {
   registered: 'registered',
@@ -814,6 +843,7 @@ const PSTATUS = {
   expired: 'the offer to claim a spot has expired. Please contact the league.',
   cancelled: 'not registered',
   held: 'waiting for your card to be saved.',
+  onhold: 'on the waitlist — your payment holds their place. If we’re unable to place them, we’ll refund you in full.',
 };
 async function showDone() {
   const qs = new URLSearchParams(location.search);
@@ -822,12 +852,14 @@ async function showDone() {
     const ok = r.status === 'paid' || r.status === 'waitlisted';
     const inLine = r.players.filter((p) => p.line);
     const lineText = (p) => `<b>#${p.line.pos} in line</b> — ${p.line.card ? `card saved, charged only if ${esc(p.name.split(' ')[0])} gets in` : 'nothing charged'}.${p.line.likely === true ? ' We anticipate having room.' : p.line.likely === false ? ' We can’t promise a spot that far down, but we’ll hold the place.' : ''}`;
-    $('done').innerHTML = `<section class="regsec"><h2>${r.status === 'paid' ? 'You’re registered!' : r.status === 'waitlisted' ? 'You’re in line' : r.status === 'pending' ? 'Confirming…' : 'This registration wasn’t completed'}</h2>
+    const allHeld = r.players.length && r.players.every((p) => p.status === 'onhold');
+    $('done').innerHTML = `<section class="regsec"><h2>${r.status === 'paid' && allHeld ? 'You’re on the waitlist' : r.status === 'paid' ? 'You’re registered!' : r.status === 'waitlisted' ? 'You’re in line' : r.status === 'pending' ? 'Confirming…' : 'This registration wasn’t completed'}</h2>
       ${inLine.length ? `<div class="warnbox earlynote">${r.lineMessage ? `<p class="linemsg">${esc(r.lineMessage)}</p>` : ''}<b>What happens next</b> ${inLine.length > 1 || r.status === 'paid' ? 'Players in line aren’t registered yet.' : 'You’re not registered yet.'} We let families in, in line order${inLine.some((p) => p.line.card) ? `, charge ${r.card ? esc(r.card) : 'the card you saved'}` : ''} and email you. If a spot doesn’t open, nothing is charged.</div>` : ''}
-      <ul>${r.players.map((p) => `<li><b>${esc(p.name)}</b> — ${esc(p.program)}: ${p.line ? lineText(p) : PSTATUS[p.status] ?? esc(p.status)}${p.pay_url ? ` <a class="btn primary" href="${esc(p.pay_url)}">Pay to claim the spot</a> <span class="sub">by ${esc(p.pay_by)}</span>` : ''}</li>`).join('')}</ul>
+      <ul>${r.players.map((p) => `<li><b>${esc(p.name)}</b> — ${esc(p.program)}: ${p.line ? lineText(p) : p.status === 'onhold' ? `<b>${p.pos ? `#${p.pos} on the waitlist` : 'On the waitlist'}</b> — your payment holds ${esc(p.name.split(' ')[0])}’s place. If we’re unable to place them, we’ll refund you in full.` : PSTATUS[p.status] ?? esc(p.status)}${p.pay_url ? ` <a class="btn primary" href="${esc(p.pay_url)}">Pay to claim the spot</a> <span class="sub">by ${esc(p.pay_by)}</span>` : ''}</li>`).join('')}</ul>
       ${r.status === 'paid' && !r.plan && r.total_cents ? `<p>Paid ${money(r.total_cents)}. Stripe emails your receipt.</p>` : ''}
       ${r.status === 'paid' && r.plan ? `<p><b>Your payment plan</b>${r.plan.card ? ` — charged to ${esc(r.plan.card)}` : ''}</p>
         <table class="sumtable">${r.plan.installments.map((i) => `<tr><td>${i.seq}. ${esc(shortDate(i.due))}</td><td>${money(i.cents)} <span class="sub">${i.status === 'paid' ? 'paid' : i.status === 'waived' ? 'waived' : 'scheduled'}</span></td></tr>`).join('')}</table>
+        ${r.players.some((p) => p.status === 'onhold') ? '<p class="note"><b>Paused while on the waitlist:</b> the payments after today aren’t charged until your player is accepted, then they pick back up.</p>' : ''}
         <p class="note">We’ll email a reminder a few days before each payment. To pay early or change your card: <a href="${esc(r.plan.pay_url)}">${esc(r.plan.pay_url)}</a></p>` : ''}
       ${ok && r.confirmation ? `<div class="intro">${esc(r.confirmation)}</div>` : ''}
       ${r.status === 'cancelled' ? `<p><a class="btn primary" href="/register/${esc(slug)}">Start again</a></p>` : ''}</section>`;
@@ -981,6 +1013,7 @@ async function showDone() {
     if (unsure) { $('err').textContent = `${unsure.querySelector('[name=first]').value.trim() || 'A player'}: tell us whether this is the player who played in ${C.campaign.year - 1}.`; askReturning(unsure); return; }
     renderSummary();
     if (goToMissing()) return;
+    if (!$('newNote').hidden && !$('newAck')?.checked) { $('err').textContent = 'Please read the note about new players and tick the box to continue.'; $('newNote').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('newAck')?.focus(); return; }
     $('submit').disabled = true;
     try {
       const r = await call('POST', `/api/register/${encodeURIComponent(slug)}/checkout`, readForm());

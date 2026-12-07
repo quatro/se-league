@@ -18,6 +18,7 @@ const PSTATE = {
   past_due: { cls: 'crit', label: 'Past due', rank: 1 },
   no_card: { cls: 'warn', label: 'No card on file', rank: 2 },
   due_today: { cls: 'warn', label: 'Due today', rank: 3 },
+  waitlisted: { cls: 'warn', label: 'Paused — on waitlist', rank: 3.5 },
   on_track: { cls: 'good', label: 'On track', rank: 4 },
   paid_off: { cls: 'done', label: 'Paid off', rank: 5 },
 };

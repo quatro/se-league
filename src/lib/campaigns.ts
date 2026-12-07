@@ -25,7 +25,7 @@ import { randomBytes } from 'node:crypto'
 // switched to "waitlist only") go on a free waitlist, first come first served;
 // an admin later offers a spot with a personal pay link that has a deadline.
 
-export interface Campaign { churn: string; line_card: number; churn_seats: number; line_message: string; id: string; slug: string; name: string; season_id: string | null; status: 'draft' | 'open' | 'closed'; opens_at: string | null; closes_at: string | null; intro: string; confirmation: string; created_at: string
+export interface Campaign { churn: string; line_card: number; line_deposit: number; churn_seats: number; line_message: string; id: string; slug: string; name: string; season_id: string | null; status: 'draft' | 'open' | 'closed'; opens_at: string | null; closes_at: string | null; intro: string; confirmation: string; new_notice: string; created_at: string
   plan_installments: number; plan_final_date: string | null; plan_min_cents: number; plan_down_cents: number; plan_down_steps: string; kind: CampaignKind
   /** Unused since 2026-11-19: one opening date for everyone (returners' seats are protected instead). */ returners_open_at: string | null; early_auto: number }
 export type CampaignKind = 'spring' | 'standard'
@@ -160,7 +160,7 @@ function churnTable(c: Campaign) {
 }
 /** Players waiting in a program's line, first come first served. */
 const lineIds = (offeringId: string) => (db.prepare(`SELECT op.id FROM order_players op JOIN orders o ON o.id = op.order_id
-  WHERE op.offering_id = ? AND op.status IN ('waitlisted','offered') ORDER BY o.created_at, op.rowid`).all(offeringId) as { id: string }[]).map((x) => x.id)
+  WHERE op.offering_id = ? AND (op.status IN ('waitlisted','offered') OR (op.status = 'registered' AND op.league_hold = 'waitlist')) ORDER BY o.created_at, op.rowid`).all(offeringId) as { id: string }[]).map((x) => x.id)
 /** Where a waiting player stands: their place in line, and whether we expect room that far down. */
 function linePlace(p: OrderPlayer) {
   const off = db.prepare('SELECT * FROM offerings WHERE id = ?').get(p.offering_id) as Offering
@@ -193,7 +193,7 @@ export function publicCampaign(slugStr: string, preview = false) {
   return {
     campaign: { name: c.name, slug: c.slug, intro: c.intro, closedReason: isOpen(c, preview), preview: preview && c.status === 'draft', year: s.year, ageCutoff: s.age_cutoff,
       // Families joining a line save a card; it's charged only when the league lets them in.
-      lineCard: c.kind === 'spring' && !!c.line_card && stripeConfigured(), lineMessage: lineMessage(c) },
+      lineCard: c.kind === 'spring' && !!c.line_card && stripeConfigured(), lineMessage: lineMessage(c), newNotice: c.new_notice || '', lineDeposit: c.kind === 'spring' && !!c.line_deposit && stripeConfigured() },
     offerings: offerings(c.id).filter((o) => o.reg_mode !== 'closed').map((o) => {
       const a = availability(o)
       const f = forecast(o, a.guard)
@@ -403,7 +403,7 @@ function suggestedOffering(c: Campaign, kidId: string): string | null {
 }
 
 // ---------- admin: building a campaign ----------
-export interface CampaignInput { name: string; slug?: string; season_id?: string | null; status?: Campaign['status']; opens_at?: string | null; closes_at?: string | null; intro?: string; confirmation?: string
+export interface CampaignInput { name: string; slug?: string; season_id?: string | null; status?: Campaign['status']; opens_at?: string | null; closes_at?: string | null; intro?: string; confirmation?: string; new_notice?: string
   plan_installments?: number; plan_final_date?: string | null; plan_min_cents?: number; plan_down_cents?: number; plan_down_steps?: { from: string; cents: number }[]; kind?: CampaignKind; churn?: ChurnRates; line_card?: boolean; churn_seats?: boolean; line_message?: string }
 export function saveCampaign(id: string | null, p: CampaignInput, actor: string): Campaign {
   const name = p.name.trim()
@@ -420,6 +420,7 @@ export function saveCampaign(id: string | null, p: CampaignInput, actor: string)
       .run(name, slugStr, p.season_id !== undefined ? p.season_id : c.season_id, p.status ?? c.status, p.opens_at !== undefined ? p.opens_at : c.opens_at,
         p.closes_at !== undefined ? p.closes_at : c.closes_at, p.intro ?? c.intro, p.confirmation ?? c.confirmation, id)
     if (p.kind && p.kind !== c.kind) db.prepare('UPDATE campaigns SET kind = ? WHERE id = ?').run(p.kind, id)
+    if (p.new_notice !== undefined) db.prepare('UPDATE campaigns SET new_notice = ? WHERE id = ?').run(p.new_notice.trim(), id)
     if (p.churn) {
       const ok = (n: unknown) => typeof n === 'number' && n >= 0 && n <= 100
       if (!ok(p.churn.up) || !ok(p.churn.stay) || Object.values(p.churn.div ?? {}).some((r) => !ok(r.up) || !ok(r.stay))) throw new UserError('Churn is a percent from 0 to 100')
@@ -555,6 +556,7 @@ export interface CheckoutInput {
   /** The day of the month for payments 2 onward. */ payDay?: number
   /** Down-payment plans: what the family chose to pay today (at least the league's minimum). */ downCents?: number
   /** Down-payment plans: 'thirds' (3 payments, the suggestion) or 'down' (just the minimum today). */ planKind?: 'thirds' | 'down'
+  /** The family ticked that they've read the new-player waitlist note. */ newAck?: boolean
 }
 /** Where a player's tryout answer is kept among their answers (not a campaign question; built in for Minors returners). */
 export const TRYOUT_ANSWER = '_tryout'
@@ -578,7 +580,8 @@ export interface Quote {
   campaign: Campaign; season: Season
   guardian: CheckoutInput['guardian']; answers: Record<string, unknown>
   players: { input: CheckoutInput['players'][number]; returning: string; offering: Offering; age: number | null; waitlisted: boolean; heldSeat: boolean; answers: Record<string, unknown>; lines: { item: Item; qty: number }[]
-    /** Joins the line with a card saved: charged only when the league accepts them. */ early: boolean }[]
+    /** Joins the line with a card saved: charged only when the league accepts them. */ early: boolean
+    /** Joins the waitlist paying today (at least the plan minimum); refunded in full if not placed. */ deposit: boolean }[]
   total: number
   /** What the players joining the line would be charged if they get in. */ earlyTotal: number
   plan: { due: string; cents: number }[] | null
@@ -642,8 +645,10 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
     const waitlisted = !ownSeat && (a.full || (a.open != null && a.open - used < 0) || (spare != null && spare - used < 0))
     if (waitlisted && shutFor(o, a)) throw new UserError(`${o.name} is full for ${s.year} and isn’t taking more registrations — please contact the league`)
     if (!waitlisted && !ownSeat) taken.set(o.id, used)
+    // On the waitlist with a deposit: they pay (at least the plan minimum) to hold their place, refunded if not placed.
+    const deposit = waitlisted && c.kind === 'spring' && !!c.line_deposit && stripeConfigured()
     // In line with a card saved: charged only if the league lets them in.
-    const early = waitlisted && c.kind === 'spring' && !!c.line_card && stripeConfigured()
+    const early = waitlisted && !deposit && c.kind === 'spring' && !!c.line_card && stripeConfigured()
     const lines: { item: Item; qty: number }[] = []
     for (const it of its.filter((i) => appliesTo(i.offering_ids, o.id))) {
       let qty = Math.floor(Number(p.items?.[it.id] ?? 0)) || 0
@@ -664,17 +669,18 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
       if (typeof p.tryout !== 'boolean') throw new UserError(`${name}: ${gc === 'minors' ? 'say whether they’ll try out for Majors' : 'say whether they want to be considered for Majors'}`)
       answers[TRYOUT_ANSWER] = p.tryout
     } else if (tc === 'group' && !gc) answers[TRYOUT_ANSWER] = true
-    out.push({ input: { ...p, birthdate: dob }, returning, offering: o, age, waitlisted, heldSeat: ownSeat, answers, lines, early })
+    out.push({ input: { ...p, birthdate: dob }, returning, offering: o, age, waitlisted, heldSeat: ownSeat, answers, lines, early, deposit })
   }
   const cost = (p: Quote['players'][number]) => p.lines.reduce((b, l) => b + l.item.price_cents * l.qty, 0)
-  const total = out.filter((p) => !p.waitlisted).reduce((a, p) => a + cost(p), 0)
+  const pays = (p: Quote['players'][number]) => !p.waitlisted || p.deposit
+  const total = out.filter(pays).reduce((a, p) => a + cost(p), 0)
   const earlyTotal = out.filter((p) => p.early).reduce((a, p) => a + cost(p), 0)
   let plan: Quote['plan'] = null
   if (inp.plan && total > 0) {
     const days = c.plan_down_cents ? downPayDays(c.plan_final_date) : payDays(c.plan_installments, c.plan_final_date)
     if (inp.payDay && !days.includes(inp.payDay)) throw new UserError('That payment day doesn’t fit this plan — please pick an earlier day of the month')
     // Down-payment plans: at least plan_down_cents per player being charged today (3 kids × $50 = $150).
-    const minDown = downPerPlayer(c) * out.filter((p) => !p.waitlisted && cost(p) > 0).length
+    const minDown = downPerPlayer(c) * out.filter((p) => pays(p) && cost(p) > 0).length
     if (c.plan_down_cents && inp.downCents != null && inp.downCents < minDown) throw new UserError(`The payment plan needs at least ${'$' + (minDown / 100).toFixed(minDown % 100 ? 2 : 0)} today`)
     if (c.plan_down_cents && inp.downCents != null && inp.downCents >= total) throw new UserError('That pays the whole amount — choose “Pay in full” instead')
     // Down-payment campaigns offer two plans: the suggested 3 payments (a third today), or just the per-player minimum today.
@@ -685,23 +691,29 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
 }
 
 /** Save the order and start Stripe checkout. Returns where to send the family next. */
+/** A player who goes onto the waitlist (with or without a saved card) when this registration goes through. */
+export const joinsWaitlist = (p: { waitlisted: boolean; early?: boolean }) => p.waitlisted || !!p.early
 export async function startCheckout(slugStr: string, inp: CheckoutInput, baseUrl: string, admin = false): Promise<{ orderId: string; url: string }> {
   const q = quote(slugStr, inp, admin)
+  // A player joining the waitlist: the family has to have read how that works.
+  if (q.campaign.new_notice && !inp.newAck && q.players.some(joinsWaitlist))
+    throw new UserError('Please read the note about the waitlist and tick the box to continue')
   const anyEarly = q.players.some((p) => p.early)
   // One account for the whole order, even if an admin switches test/live mid-checkout.
   const mode = stripeMode()
   if ((q.total > 0 || anyEarly) && !stripeConfigured(mode)) throw new UserError('Online payment isn’t set up yet — please try again later')
   const orderId = uid() + uid()
-  const allWaitlisted = q.players.every((p) => p.waitlisted)
+  const allWaitlisted = q.players.every((p) => p.waitlisted && !p.deposit)
   db.transaction(() => {
     db.prepare(`INSERT INTO orders (id, campaign_id, status, guardian, answers, total_cents, stripe_mode) VALUES (?, ?, ?, ?, ?, ?, ?)`)
       .run(orderId, q.campaign.id, q.total > 0 || anyEarly ? 'pending' : allWaitlisted ? 'waitlisted' : 'pending', JSON.stringify(q.guardian), JSON.stringify(q.answers), q.total, q.total > 0 || anyEarly ? mode : null)
     for (const p of q.players) {
       const pid = uid()
       db.prepare(`INSERT INTO order_players (id, order_id, first_name, last_name, birthdate, gender, offering_id, status, answers, prior_match, held_seat, early) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(pid, orderId, p.input.firstName.trim(), p.input.lastName.trim(), p.input.birthdate, p.input.gender ?? '', p.offering.id, p.early ? 'held' : p.waitlisted ? 'waitlisted' : 'pending', JSON.stringify(p.answers), p.returning, p.heldSeat ? 1 : 0, p.early ? 1 : 0)
+        .run(pid, orderId, p.input.firstName.trim(), p.input.lastName.trim(), p.input.birthdate, p.input.gender ?? '', p.offering.id, p.early ? 'held' : p.waitlisted && !p.deposit ? 'waitlisted' : 'pending', JSON.stringify(p.answers), p.returning, p.heldSeat ? 1 : 0, p.early ? 1 : 0)
+      if (p.deposit) db.prepare(`UPDATE order_players SET league_hold = 'waitlist' WHERE id = ?`).run(pid)
       for (const l of p.lines) db.prepare('INSERT INTO order_lines (order_id, order_player_id, item_id, name, tag, unit_cents, qty, charged) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(orderId, pid, l.item.id, l.item.name, l.item.tag, l.item.price_cents, l.qty, p.waitlisted || p.early ? 0 : 1)
+        .run(orderId, pid, l.item.id, l.item.name, l.item.tag, l.item.price_cents, l.qty, (p.waitlisted && !p.deposit) || p.early ? 0 : 1)
     }
     if (q.plan) createPlan(orderId, q.plan)
   })()
@@ -817,7 +829,8 @@ export function fulfill(orderId: string, paymentId: string | null) {
     const ps = players(orderId)
     let did = 0
     for (const p of ps) {
-      if (p.status === 'pending') { place(o, p, c, 'Registered'); db.prepare(`UPDATE order_players SET status = 'registered' WHERE id = ?`).run(p.id); did++ }
+      // A waitlist deposit: paid, but on the league's waitlist until accepted.
+      if (p.status === 'pending') { place(o, p, c, (p as OrderPlayer & { league_hold?: string }).league_hold === 'waitlist' ? 'Waitlist' : 'Registered'); db.prepare(`UPDATE order_players SET status = 'registered' WHERE id = ?`).run(p.id); did++ }
       // Card saved: into the line, in the order families signed up.
       else if (p.status === 'held') { place(o, p, c, 'Waitlist'); db.prepare(`UPDATE order_players SET status = 'waitlisted' WHERE id = ?`).run(p.id); did++ }
       else if (p.status === 'waitlisted' && !p.enrollment_id && !p.kid_id) { place(o, p, c, 'Waitlist'); did++ }
@@ -1122,6 +1135,8 @@ export async function confirmFromReturn(orderId: string, sessionId: string | nul
     players: players(orderId).map((p) => ({
       name: `${p.first_name} ${p.last_name}`, status: offerExpired(p) ? 'expired' : p.status, program: (db.prepare('SELECT name FROM offerings WHERE id = ?').get(p.offering_id) as { name: string }).name,
       ...(p.status === 'waitlisted' ? { line: linePlace(p) } : {}),
+      // Paid to hold a place on the waitlist.
+      ...((p as OrderPlayer & { league_hold?: string }).league_hold === 'waitlist' ? { status: 'onhold', pos: linePlace(p).pos } : {}),
       ...(p.status === 'offered' && p.offer_token && !offerExpired(p) ? { pay_url: offerLink(c, p.offer_token, config.baseUrl), pay_by: longDate(p.offer_expires_at!) } : {}),
     })),
   }
@@ -1196,7 +1211,7 @@ function roster(c: Campaign, os: Order[], ps: OrderPlayer[], lines: Line[], offs
       next: open[0] ? { due: open[0].due_date, cents: open[0].amount_cents } : null, n: ins.filter((i) => i.status === 'paid' || i.status === 'waived').length, count: ins.length })
   }
   const byOrder = new Map(os.map((o) => [o.id, o]))
-  const players = ps.filter((p) => p.status !== 'cancelled' && !(p.status === 'pending' && byOrder.get(p.order_id)!.status === 'cancelled')).map((p) => {
+  const players = ps.filter((p) => (p.status !== 'cancelled' || (p as OrderPlayer & { league_hold?: string }).league_hold === 'not_placed') && !(p.status === 'pending' && byOrder.get(p.order_id)!.status === 'cancelled')).map((p) => {
     const o = byOrder.get(p.order_id)!, g = J<CheckoutInput['guardian']>(o.guardian, {} as CheckoutInput['guardian'])
     const mine = lines.filter((l) => l.order_player_id === p.id), sum = (ls: Line[]) => ls.reduce((a, l) => a + l.unit_cents * l.qty, 0)
     const fee = sum(mine), charged = sum(mine.filter((l) => l.charged))
@@ -1213,6 +1228,7 @@ function roster(c: Campaign, os: Order[], ps: OrderPlayer[], lines: Line[], offs
       program: offs.find((x) => x.id === p.offering_id)?.name ?? '?', returning: !!p.held_seat || (!!p.prior_match && p.prior_match !== 'new'), held_seat: !!p.held_seat,
       status: reg, line_pos: pos.get(p.id) ?? null, offer_expires_at: p.offer_expires_at, offer_url: p.status === 'offered' && p.offer_token ? offerLink(c, p.offer_token, config.baseUrl) : null,
       error: p.early_error || '', signed_up: o.created_at, family: `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim(), email: g.email ?? '', phone: g.phone ?? '',
+      hold: (p as OrderPlayer & { league_hold?: string }).league_hold || '', refunded: (p as OrderPlayer & { refunded_cents?: number }).refunded_cents || 0,
       test: o.stripe_mode === 'test', in_se: !!o.se_synced_at, pay, fee, family_plan: !!plan && ps.filter((x) => x.order_id === o.id && x.status === 'registered').length > 1,
     }
   })

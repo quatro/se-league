@@ -148,6 +148,8 @@ const installment = (id: string) => db.prepare('SELECT * FROM installments WHERE
 const guardianOf = (o: PlanOrder) => { try { return JSON.parse(o.guardian) as { firstName?: string; lastName?: string; email?: string; phone?: string } } catch { return {} } }
 const playerNames = (orderId: string) => (db.prepare(`SELECT first_name || ' ' || last_name n FROM order_players WHERE order_id = ? AND status != 'cancelled'`).all(orderId) as { n: string }[]).map((r) => r.n)
 const isOpen = (i: Installment) => i.status === 'due' || i.status === 'failed'
+/** A player on this order is on the league's waitlist: the plan's payments wait until they're accepted. */
+export const onHold = (orderId: string) => !!db.prepare(`SELECT 1 FROM order_players WHERE order_id = ? AND league_hold = 'waitlist'`).get(orderId)
 
 /** Record the schedule when the order is created. The first payment is what checkout charges. */
 export function createPlan(orderId: string, schedule: { due: string; cents: number }[]) {
@@ -426,7 +428,7 @@ export async function runPlans(now = new Date()): Promise<{ charged: number; fai
   try {
     const t = today(now)
     const due = db.prepare(`SELECT i.id FROM installments i JOIN orders o ON o.id = i.order_id
-      WHERE o.plan = 1 AND o.status = 'paid' AND o.stripe_pm_id IS NOT NULL AND i.status IN ('due','failed') AND i.due_date <= ?
+      WHERE o.plan = 1 AND o.status = 'paid' AND o.stripe_pm_id IS NOT NULL AND i.status IN ('due','failed') AND i.due_date <= ? AND NOT EXISTS (SELECT 1 FROM order_players h WHERE h.order_id = o.id AND h.league_hold = 'waitlist')
         AND i.attempts < ? AND (i.next_attempt_at IS NULL OR i.next_attempt_at <= ?) ORDER BY i.due_date LIMIT 50`).all(t, MAX_ATTEMPTS, now.toISOString()) as { id: string }[]
     for (const { id } of due) {
       try { (await chargeInstallment(id, 'plans', true)).ok ? out.charged++ : out.failed++ }
@@ -434,7 +436,7 @@ export async function runPlans(now = new Date()): Promise<{ charged: number; fai
     }
     if (mailConfigured()) {
       const soon = db.prepare(`SELECT i.* FROM installments i JOIN orders o ON o.id = i.order_id
-        WHERE o.plan = 1 AND o.status = 'paid' AND i.status = 'due' AND i.seq > 1 AND i.reminded_at IS NULL AND i.due_date > ? AND i.due_date <= ? LIMIT 50`).all(t, addDays(t, REMIND_DAYS)) as Installment[]
+        WHERE o.plan = 1 AND o.status = 'paid' AND i.status = 'due' AND i.seq > 1 AND i.reminded_at IS NULL AND i.due_date > ? AND i.due_date <= ? AND NOT EXISTS (SELECT 1 FROM order_players h WHERE h.order_id = o.id AND h.league_hold = 'waitlist') LIMIT 50`).all(t, addDays(t, REMIND_DAYS)) as Installment[]
       for (const i of soon) {
         try {
           if (await emailFamily(planOrder(i.order_id)!, 'upcoming', { due: i })) out.reminded++
@@ -448,7 +450,7 @@ export async function runPlans(now = new Date()): Promise<{ charged: number; fai
 }
 
 // ---------- accounts receivable ----------
-export type PlanState = 'paid_off' | 'on_track' | 'due_today' | 'past_due' | 'card_failed' | 'no_card'
+export type PlanState = 'paid_off' | 'on_track' | 'due_today' | 'past_due' | 'card_failed' | 'no_card' | 'waitlisted'
 export function receivables(campaignId?: string | null) {
   const t = today()
   const os = db.prepare(`SELECT * FROM orders WHERE plan = 1 AND status IN ('paid','refunded') ${campaignId ? 'AND campaign_id = ?' : ''} ORDER BY created_at`).all(...(campaignId ? [campaignId] : [])) as PlanOrder[]
@@ -470,7 +472,7 @@ export function receivables(campaignId?: string | null) {
       if (d <= 0 && d > -30) k.next30 += i.amount_cents
     }
     k.contracted += paid + waived + owed; k.collected += paid; k.waived += waived; k.outstanding += owed; k.pastDue += lateAmt
-    const state: PlanState = !open.length ? 'paid_off' : open.some((i) => i.status === 'failed') ? 'card_failed' : !o.stripe_pm_id ? 'no_card'
+    const state: PlanState = !open.length ? 'paid_off' : onHold(o.id) ? 'waitlisted' : open.some((i) => i.status === 'failed') ? 'card_failed' : !o.stripe_pm_id ? 'no_card'
       : late.length ? 'past_due' : open.some((i) => i.due_date === t) ? 'due_today' : 'on_track'
     const next = open[0]
     return {

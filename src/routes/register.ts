@@ -7,6 +7,8 @@ import * as F from '../lib/family.js'
 import * as O from '../lib/outreach.js'
 import * as P from '../lib/plans.js'
 import * as R from '../lib/receipts.js'
+import * as H from '../lib/holds.js'
+import { db } from '../db.js'
 import * as ML from '../lib/maillog.js'
 import { revenue } from '../lib/finance.js'
 import { UserError } from '../lib/league.js'
@@ -142,6 +144,7 @@ const checkoutBody = z.object({
   payDay: z.number().int().min(1).max(28).optional(),
   downCents: z.number().int().min(0).max(10_000_000).optional(),
   planKind: z.enum(['thirds', 'down']).optional(),
+  newAck: z.boolean().optional(),
 })
 register.post('/api/register/:slug/checkout', wrap(async (req, res) => {
   const key = `checkout:${req.ip}`
@@ -186,7 +189,7 @@ admin.get('/', wrap(() => C.campaigns()))
 const campaignBody = z.object({
   name: z.string().min(1).max(80), slug: z.string().max(60).optional(), season_id: z.union([z.string(), z.null()]).optional(),
   status: z.enum(['draft', 'open', 'closed']).optional(),
-  intro: z.string().max(10000).optional(), confirmation: z.string().max(10000).optional(),
+  intro: z.string().max(10000).optional(), confirmation: z.string().max(10000).optional(), new_notice: z.string().max(5000).optional(),
   kind: z.enum(['spring', 'standard']).optional(),
   plan_installments: z.number().int().min(0).max(12).optional(), plan_final_date: z.union([z.string().max(10), z.null()]).optional(), plan_min_cents: z.number().int().min(0).max(10_000_000).optional(), plan_down_cents: z.number().int().min(0).max(1_000_000).optional(), plan_down_steps: z.array(z.object({ from: z.string().max(10), cents: z.number().int().min(1).max(1_000_000) })).max(6).optional(),
   churn: z.object({ up: z.number().min(0).max(100), stay: z.number().min(0).max(100), div: z.record(z.string().max(40), z.object({ up: z.number().min(0).max(100), stay: z.number().min(0).max(100) })).optional() }).optional(),
@@ -245,6 +248,15 @@ admin.post('/:id/players/:pid/offer', wrap(async (req) => {
   const r = await C.offerSpot(p(req, 'pid'), hours, config.baseUrl, actor(req))
   return { ...r, message: r.registered ? 'Nothing to pay — registered' : r.emailed ? `Offer emailed to ${r.emailed}` : 'Pay link created — send it to the family' }
 }))
+// The league's waitlist for paid players: hold (pauses plan payments), accept, or not placed (full refund).
+const playerIn = (req: Request) => {
+  const r = db.prepare('SELECT o.campaign_id FROM order_players op JOIN orders o ON o.id = op.order_id WHERE op.id = ?').get(p(req, 'pid')) as { campaign_id: string } | undefined
+  if (!r || r.campaign_id !== C.mustCampaign(p(req, 'id')).id) throw new UserError('Unknown player')
+  return p(req, 'pid')
+}
+admin.post('/:id/players/:pid/hold', wrap(async (req) => H.holdPlayer(playerIn(req), actor(req))))
+admin.post('/:id/players/:pid/accept', wrap(async (req) => H.acceptPlayer(playerIn(req), actor(req))))
+admin.post('/:id/players/:pid/decline', wrap(async (req) => H.declinePlayer(playerIn(req), actor(req))))
 admin.post('/:id/players/:pid/remove', wrap((req) => { C.removeFromWaitlist(p(req, 'pid'), actor(req)); return { message: 'Removed from the waitlist' } }))
 // Early sign-ups (new players from the returners-only window): charge the saved card and register, or take them out.
 // Let a family in from the line: charge their saved card and register the player.

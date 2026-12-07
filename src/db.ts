@@ -649,3 +649,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS order_emails (
 db.exec(`CREATE INDEX IF NOT EXISTS order_emails_order ON order_emails(order_id, sent_at)`)
 // The status a player's confirmation email covered (registered / waitlisted): a new one goes out when it changes.
 addColumn('order_players', 'confirmed_status', 'TEXT')
+// What new families are told before they pay (spring league: they may end up on a waitlist). Empty = no notice.
+addColumn('campaigns', 'new_notice', `TEXT NOT NULL DEFAULT ''`)
+// The league can put a paid player on its waitlist after the fact (new players, once returners are counted):
+// 'waitlist' pauses their family's plan payments until they're accepted; 'not_placed' = refunded and out.
+addColumn('order_players', 'league_hold', `TEXT NOT NULL DEFAULT ''`)
+addColumn('order_players', 'refunded_cents', 'INTEGER NOT NULL DEFAULT 0')
+// Waitlist with a deposit: a player who goes onto the waitlist pays at least the plan minimum to hold their place
+// (more if the family likes); they're placed on hold (league_hold) and refunded in full if not placed.
+addColumn('campaigns', 'line_deposit', 'INTEGER NOT NULL DEFAULT 0')

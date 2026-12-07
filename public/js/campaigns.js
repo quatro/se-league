@@ -309,8 +309,8 @@ function playersPanel(d) {
   const r = d.roster, spring = d.campaign.kind === 'spring';
   const by = (id) => r.players.filter((p) => p.offering_id === id);
   const rows = d.offerings.filter((o) => o.reg_mode !== 'closed' || by(o.id).length).map((o) => {
-    const ps = by(o.id), reg = ps.filter((p) => p.status === 'registered');
-    return { o, ret: reg.filter((p) => p.returning).length, neu: reg.filter((p) => !p.returning).length, line: ps.filter((p) => ['waitlisted', 'offered', 'expired', 'held'].includes(p.status)).length,
+    const ps = by(o.id), reg = ps.filter((p) => p.status === 'registered' && !p.hold);
+    return { o, ret: reg.filter((p) => p.returning).length, neu: reg.filter((p) => !p.returning).length, line: ps.filter((p) => ['waitlisted', 'offered', 'expired', 'held'].includes(p.status) || p.hold === 'waitlist').length,
       out: r.returners.filter((x) => x.offering_id === o.id).length, owes: ps.filter((p) => ['owes', 'plan_late', 'plan_failed'].includes(p.pay.state)).length };
   });
   const sum = (k) => rows.reduce((a, x) => a + x[k], 0);
@@ -359,8 +359,8 @@ function shownPlayers() {
     if (f.div && p.offering_id !== f.div) return false;
     if (f.who === 'new' && p.returning) return false;
     if (f.who === 'returning' && !p.returning) return false;
-    if (f.show === 'registered' && p.status !== 'registered') return false;
-    if (f.show === 'line' && !['waitlisted', 'offered', 'expired', 'held'].includes(p.status)) return false;
+    if (f.show === 'registered' && (p.status !== 'registered' || p.hold)) return false;
+    if (f.show === 'line' && !['waitlisted', 'offered', 'expired', 'held'].includes(p.status) && p.hold !== 'waitlist') return false;
     if (f.show === 'checkout' && p.status !== 'pending') return false;
     if (f.show === 'owes' && !['owes', 'plan_late', 'plan_failed'].includes(p.pay.state)) return false;
     if (q && !`${p.name} ${p.family} ${p.email} ${p.phone}`.toLowerCase().includes(q)) return false;
@@ -379,12 +379,16 @@ function renderPlayers() {
     if (p.offer_url) b.push(`<button class="mini" data-copy="${esc(p.offer_url)}">Copy pay link</button>`);
     if (['waitlisted', 'offered', 'expired'].includes(p.status) && !(p.pay.state === 'card' && p.status === 'waitlisted') && canEdit()) b.push(`<button class="mini" data-offer="${esc(p.id)}" data-who="${esc(p.name)}" data-due="${p.pay.owed}">${p.status === 'waitlisted' ? 'Offer the spot' : 'Offer again'}</button>`);
     if (['waitlisted', 'offered', 'expired', 'held'].includes(p.status) && canEdit()) b.push(`<button class="mini" data-remove="${esc(p.id)}">Remove</button>`);
+    // Paid players the league waitlists after the fact (new players, once returners are counted).
+    if (p.status === 'registered' && !p.hold && !p.returning && canEdit()) b.push(`<button class="mini" data-hold="${esc(p.id)}" data-who="${esc(p.name)}" title="Put this paid player on the waitlist: their plan payments pause and the family is emailed">Move to waitlist</button>`);
+    if (p.hold === 'waitlist' && canEdit()) b.push(`<button class="btn primary mini" data-haccept="${esc(p.id)}" title="They’re in: plan payments resume and the family is emailed">Accept</button>`,
+      `<button class="mini" data-hdecline="${esc(p.id)}" data-who="${esc(p.name)}" title="Refund everything paid for this player, release them, and email the family">Not placed — refund</button>`);
     return b.join(' ');
   };
   const reg = (p) => {
-    const [l, c] = REG_STATE[p.status] ?? [p.status, ''];
+    const [l, c] = p.hold === 'waitlist' ? ['Waitlisted · paid', 'wait'] : p.hold === 'not_placed' ? ['Not placed', 'bad'] : REG_STATE[p.status] ?? [p.status, ''];
     const extra = p.status === 'waitlisted' && p.line_pos ? ` #${p.line_pos}` : '';
-    const sub = p.status === 'returner' ? (PL_INTENT[p.intent] || (p.est === 'Need to contact' ? 'Need to contact' : 'Hasn’t responded yet')) : p.status === 'offered' ? `Pay by ${when(p.offer_expires_at)}` : p.status === 'registered' && p.in_se ? 'In SportsEngine' : '';
+    const sub = p.status === 'returner' ? (PL_INTENT[p.intent] || (p.est === 'Need to contact' ? 'Need to contact' : 'Hasn’t responded yet')) : p.status === 'offered' ? `Pay by ${when(p.offer_expires_at)}` : p.hold === 'waitlist' ? (p.pay.state?.startsWith('plan') ? 'Plan payments paused' : 'Spot held by their payment') : p.hold === 'not_placed' ? `Refunded ${dollars(p.refunded)}` : p.status === 'registered' && p.in_se ? 'In SportsEngine' : '';
     return two(st(c, `${l}${extra}`), [sub && esc(sub), p.error && `<span class="err-text">${esc(p.error)}</span>`].filter(Boolean).join('<br>'));
   };
   el.innerHTML = '<tr><th>Player</th><th>Division</th><th>Registration</th><th>Payment</th><th>Family</th><th>Signed up</th><th></th></tr>'
@@ -565,8 +569,29 @@ function renderOrders() {
     }).join('') : '<tr><td colspan="7" class="note">No orders here.</td></tr>');
 }
 
+/* ---------- the league's waitlist for paid players ---------- */
+function holdDialog(id, who) {
+  openDialog(`<div class="dlg"><h2>Move ${esc(who)} to the waitlist?</h2>
+    <p>Their payment holds the spot. If they’re on a payment plan, the family’s remaining payments <b>pause</b> until you accept them.</p>
+    <p>The family is emailed that ${esc(who.split(' ')[0])} is on the waitlist, that payments are paused, and that they’ll get a full refund if not placed.</p>
+    <div class="row dlgfoot"><button class="btn primary" type="button" data-go>Move to waitlist &amp; email family</button><span class="spacer"></span><button class="btn" data-close>Cancel</button></div></div>`, (dl) => {
+    const b = dl.querySelector('[data-go]');
+    b.onclick = async () => { b.disabled = true; if (await act('POST', CA(`/players/${encodeURIComponent(id)}/hold`), {})) { dl.close(); loadCampaigns(); } else b.disabled = false; };
+  });
+}
+function declineDialog(id, who) {
+  const first = esc(who.split(' ')[0]);
+  openDialog(`<div class="dlg"><h2>Not placing ${esc(who)}?</h2>
+    <p>This refunds <b>everything paid for ${first}</b> back to the card, cancels the registration, and emails the family. On a family payment plan, the rest of the plan is lowered by ${first}’s share.</p>
+    <p class="note">This can’t be undone.</p>
+    <div class="row dlgfoot"><button class="btn danger" type="button" data-go>Refund in full &amp; email family</button><span class="spacer"></span><button class="btn" data-close>Cancel</button></div></div>`, (dl) => {
+    const b = dl.querySelector('[data-go]');
+    b.onclick = async () => { b.disabled = true; b.textContent = 'Refunding…'; if (await act('POST', CA(`/players/${encodeURIComponent(id)}/decline`), {})) { dl.close(); loadCampaigns(); } else { b.disabled = false; b.textContent = 'Refund in full & email family'; } };
+  });
+}
+
 /* ---------- the emails a family got for one registration, exactly as sent ---------- */
-const MAIL_KIND = { confirmation: 'Registration confirmation', offer: 'Waitlist spot offered', declined: 'Card declined', upcoming: 'Payment coming up', failed: 'Payment didn’t go through', reminder: 'Payment reminder', custom: 'Email from the league' };
+const MAIL_KIND = { confirmation: 'Registration confirmation', offer: 'Waitlist spot offered', declined: 'Card declined', upcoming: 'Payment coming up', failed: 'Payment didn’t go through', reminder: 'Payment reminder', custom: 'Email from the league', waitlisted: 'Moved to the waitlist', accepted: 'Accepted from the waitlist', not_placed: 'Not placed — refunded' };
 // The email itself, in a sandboxed frame so its styles (and anything in it) stay out of the page.
 const mailFrame = (html) => `<iframe class="mailframe" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(`<!doctype html><meta charset="utf-8"><base target="_blank"><body style="margin:12px;background:#fff">${html}</body>`)}"></iframe>`;
 async function emailsDialog(orderId) {
@@ -624,9 +649,10 @@ function detailsDialog() {
     ${fld('Web address', `<div class="prefix"><span>/register/</span><input type="text" name="slug" value="${esc(c.slug)}" required></div>`, 'Changing it breaks links you’ve already sent.')}
     ${fld('Intro at the top of the form', `<textarea name="intro" rows="3">${esc(c.intro)}</textarea>`)}
     ${fld('Message after a family registers', `<textarea name="conf" rows="3">${esc(c.confirmation)}</textarea>`)}
+    ${fld('Note for families joining the waitlist', `<textarea name="newnote" rows="8">${esc(c.new_notice || '')}</textarea>`, 'Shown only when a player will go onto the waitlist; the family ticks a box to say they’ve read it before saving their card. Also in their confirmation email. Blank paragraphs separate; lines starting with “- ” become bullets. Leave empty for no note.')}
     ${footer()}</form>`, (f) => {
     const v = (n) => f.elements[n].value, iso = (x) => (x ? new Date(x).toISOString() : null);
-    return act('PATCH', CA(), { name: v('name'), slug: v('slug').trim(), status: v('status'), season_id: v('season') || null, kind: v('kind'), intro: v('intro'), confirmation: v('conf') }, 'Saved');
+    return act('PATCH', CA(), { name: v('name'), slug: v('slug').trim(), status: v('status'), season_id: v('season') || null, kind: v('kind'), intro: v('intro'), confirmation: v('conf'), new_notice: v('newnote') }, 'Saved');
   });
 }
 
@@ -800,6 +826,9 @@ $('campEditor').addEventListener('click', async (e) => {
   const t = e.target.closest('button,a,[data-kid]'); if (!t) return;
   if (t.matches('[data-note]')) return openNote(t.closest('td'));
   if (t.matches('[data-emails]')) return emailsDialog(t.closest('[data-ord]').dataset.ord);
+  if (t.dataset.hold) return holdDialog(t.dataset.hold, t.dataset.who);
+  if (t.dataset.haccept) { t.disabled = true; if (await act('POST', CA(`/players/${encodeURIComponent(t.dataset.haccept)}/accept`), {})) loadCampaigns(); else t.disabled = false; return; }
+  if (t.dataset.hdecline) return declineDialog(t.dataset.hdecline, t.dataset.who);
   if (t.matches('[data-notesave],[data-notecancel]')) return saveNote(t.closest('td'), t.matches('[data-notesave]'));
   const sec = t.dataset.sec;
   if (sec) {
