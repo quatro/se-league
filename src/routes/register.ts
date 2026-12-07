@@ -6,6 +6,8 @@ import * as C from '../lib/campaigns.js'
 import * as F from '../lib/family.js'
 import * as O from '../lib/outreach.js'
 import * as P from '../lib/plans.js'
+import * as R from '../lib/receipts.js'
+import * as ML from '../lib/maillog.js'
 import { revenue } from '../lib/finance.js'
 import { UserError } from '../lib/league.js'
 import { verifyStripeSignature, webhookSecrets } from '../lib/stripe.js'
@@ -138,6 +140,8 @@ const checkoutBody = z.object({
   })).max(8),
   plan: z.boolean().optional(),
   payDay: z.number().int().min(1).max(28).optional(),
+  downCents: z.number().int().min(0).max(10_000_000).optional(),
+  planKind: z.enum(['thirds', 'down']).optional(),
 })
 register.post('/api/register/:slug/checkout', wrap(async (req, res) => {
   const key = `checkout:${req.ip}`
@@ -184,9 +188,9 @@ const campaignBody = z.object({
   status: z.enum(['draft', 'open', 'closed']).optional(),
   intro: z.string().max(10000).optional(), confirmation: z.string().max(10000).optional(),
   kind: z.enum(['spring', 'standard']).optional(),
-  plan_installments: z.number().int().min(0).max(12).optional(), plan_final_date: z.union([z.string().max(10), z.null()]).optional(), plan_min_cents: z.number().int().min(0).max(10_000_000).optional(),
+  plan_installments: z.number().int().min(0).max(12).optional(), plan_final_date: z.union([z.string().max(10), z.null()]).optional(), plan_min_cents: z.number().int().min(0).max(10_000_000).optional(), plan_down_cents: z.number().int().min(0).max(1_000_000).optional(), plan_down_steps: z.array(z.object({ from: z.string().max(10), cents: z.number().int().min(1).max(1_000_000) })).max(6).optional(),
   churn: z.object({ up: z.number().min(0).max(100), stay: z.number().min(0).max(100), div: z.record(z.string().max(40), z.object({ up: z.number().min(0).max(100), stay: z.number().min(0).max(100) })).optional() }).optional(),
-  line_card: z.boolean().optional(), line_message: z.string().max(1000).optional(),
+  line_card: z.boolean().optional(), churn_seats: z.boolean().optional(), line_message: z.string().max(1000).optional(),
 })
 admin.post('/', wrap((req) => {
   const c = C.saveCampaign(null, campaignBody.parse(req.body), actor(req))
@@ -225,6 +229,17 @@ admin.post('/:id/orders/synced', wrap((req) => {
   return { message: b.on ? `Marked ${b.ids.length} as entered in SportsEngine` : 'Unmarked' }
 }))
 admin.patch('/:id/orders/:oid', wrap((req) => { C.setOrderNotes(p(req, 'oid'), z.object({ admin_notes: z.string().max(4000) }).parse(req.body).admin_notes) }))
+// Every email the family got for this registration, as sent — plus the confirmation as it reads now.
+const orderIn = (req: Request) => { const o = C.order(p(req, 'oid')); if (!o || o.campaign_id !== C.mustCampaign(p(req, 'id')).id) throw new UserError('Unknown registration'); return o }
+admin.get('/:id/orders/:oid/emails', wrap((req) => {
+  const o = orderIn(req), preview = R.confirmationEmail(o.id)
+  return { emails: ML.orderEmails(o.id), preview: preview ? { to: preview.to, subject: preview.subject, html: preview.html, text: preview.text } : null }
+}))
+admin.post('/:id/orders/:oid/confirmation', wrap(async (req) => {
+  const o = orderIn(req), r = await R.resendConfirmation(o.id, actor(req))
+  if (!r.sent) throw new UserError(r.error || 'Couldn’t send the confirmation')
+  return { message: `Confirmation sent to ${r.to}` }
+}))
 admin.post('/:id/players/:pid/offer', wrap(async (req) => {
   const { hours } = z.object({ hours: z.number().int() }).parse(req.body)
   const r = await C.offerSpot(p(req, 'pid'), hours, config.baseUrl, actor(req))

@@ -10,7 +10,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const money = (c) => `$${(c / 100).toFixed(c % 100 ? 2 : 0)}`;
 const slug = decodeURIComponent(location.pathname.split('/')[2] || '');
 const DRAFT = `reg-draft-${slug}`;
-let C = null, nextId = 1, payPlan = false, payDay = null;
+let C = null, nextId = 1, payPlan = false, payDay = null, planKind = 'thirds';
 
 async function call(method, url, body) {
   const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
@@ -513,7 +513,7 @@ function readForm() {
   for (const q of C.questions.filter((q) => q.scope === 'family')) { const a = readQuestion($('familyQs'), q, `fq-${q.id}`); if (a !== undefined) answers[q.id] = a; }
   return {
     guardian: { firstName: v('gFirst'), lastName: v('gLast'), email: v('gEmail'), phone: v('gPhone'), address: v('gAddress'), city: v('gCity'), state: v('gState'), zip: v('gZip') },
-    answers, players: [...document.querySelectorAll('.player')].map(readPlayer), plan: payPlan, payDay: payPlan ? dayFor() ?? undefined : undefined,
+    answers, players: [...document.querySelectorAll('.player')].map(readPlayer), plan: payPlan, payDay: payPlan ? dayFor() ?? undefined : undefined, planKind: payPlan && C.plan?.downCents ? planKind : undefined,
   };
 }
 
@@ -575,7 +575,7 @@ function lineNote(sec, o, first) {
   if (!lineCard()) return `${head}${C.campaign.lineMessage ? `<span class="linemsg">${esc(C.campaign.lineMessage)}</span>` : ''} ${F} will join the waitlist in the order families register. Nothing is charged today. If a spot opens, we’ll email you a link to pay and claim it.`;
   const msg = C.campaign.lineMessage ? `<span class="linemsg">${esc(C.campaign.lineMessage)}</span>` : '';
   const charge = `Save your card today — it’s charged only when ${F} gets in, and we’ll email you when that happens.`;
-  if (pos && pos <= o.line.likely) return `${head}${msg} We expect to have room for ${F}. ${charge}`;
+  if (pos && pos <= o.line.likely) return `${head}${msg} We anticipate having room for ${F}. ${charge}`;
   if (pos) return `${head}${msg} We can’t promise a spot that far down the line, but we’ll hold ${F}’s place in case more open up. Nothing is charged unless ${F} gets in.`;
   return `${head}${msg} ${charge}`;
 }
@@ -676,13 +676,47 @@ function renderHead(sec, n, p, cost) {
 /* ---------- payment plan: the same schedule the server makes (it checks again at checkout) ---------- */
 const dUtc = (d) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
 const dIso = (t) => new Date(t).toISOString().slice(0, 10);
+const addDaysIso = (d, n) => dIso(dUtc(d) + n * 864e5);
 function addMonthsIso(d, n, dom) {
   const y = +d.slice(0, 4), m = +d.slice(5, 7) - 1 + n, day = dom ?? +d.slice(8, 10), last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   return dIso(Date.UTC(y, m, Math.min(day, last)));
 }
+/* Down-payment plans (src/lib/plans.ts downSchedule): at least downCents today, then monthly on their
+   day until the final date — earlier sign-ups get more payments; none fit = one payment on the final date. */
+function downSchedule(total) {
+  const p = C.plan, down = downFor(), max = Math.max(1, (p.installments || 13) - 1);
+  if (!down || total <= down) return null;
+  const day = dayFor(), dates = [];
+  if (day) for (let k = 1; dates.length < max; k++) { const d = addMonthsIso(p.today, k, day); if (d > p.finalDate) break; dates.push(d); }
+  if (!dates.length) { if (Math.round((dUtc(p.finalDate) - dUtc(p.today)) / 864e5) < 7) return null; dates.push(p.finalDate); }
+  const rest = total - down, base = Math.floor(rest / dates.length);
+  return [{ due: p.today, cents: down }, ...dates.map((due, i) => ({ due, cents: base + (i === 0 ? rest - base * dates.length : 0) }))];
+}
+/** The least they can pay today on the minimum plan: the per-player amount × players charged today (3 kids × $50 = $150). */
+const downFor = () => (C.plan?.downCents || 0) * Math.max(1, lastPayers);
+let lastPayers = 1;
+/* The suggested plan (src/lib/plans.ts thirdsSchedule): a third today, two more a month apart on their day;
+   if two months don't fit, spaced evenly to the final date (the server's planSchedule with 3 payments). */
+function thirdsSchedule(total) {
+  const p = C.plan, day = dayFor();
+  const dates = day ? [1, 2].map((k) => addMonthsIso(p.today, k, day)).filter((d) => d <= p.finalDate) : [];
+  if (dates.length === 2) { const base = Math.floor(total / 3); return [{ due: p.today, cents: total - 2 * base }, ...dates.map((due) => ({ due, cents: base }))]; }
+  return evenSchedule(total, 3);
+}
+function evenSchedule(total, n) {
+  const p = C.plan, start = p.today, span = Math.round((dUtc(p.finalDate) - dUtc(start)) / 864e5);
+  if (span < 7 * (n - 1)) return null;
+  const base = Math.floor(total / n), monthly = addMonthsIso(start, n - 1) <= p.finalDate;
+  return Array.from({ length: n }, (_, k) => ({ due: k === 0 ? start : monthly ? addMonthsIso(start, k) : dIso(dUtc(start) + Math.round((span * k) / (n - 1)) * 864e5), cents: k === 0 ? total - base * (n - 1) : base }));
+}
 function planSchedule(total) {
   const p = C.plan;
   if (!p || total <= 0 || total < (p.minCents || 0)) return null;
+  if (p.downCents) {
+    const t = thirdsSchedule(total), d = downSchedule(total);
+    if (!t && planKind === 'thirds' && d) planKind = 'down'; // too late for 3 payments: only the minimum plan is left
+    return planKind === 'down' ? d : t;
+  }
   const n = p.installments, start = p.today, span = Math.round((dUtc(p.finalDate) - dUtc(start)) / 864e5);
   if (span < 7 * (n - 1)) return null;
   const base = Math.floor(total / n), first = total - base * (n - 1), monthly = addMonthsIso(start, n - 1) <= p.finalDate;
@@ -698,6 +732,7 @@ function dayFor() {
   const days = C.plan?.payDays || [];
   if (!days.length) return null;
   if (payDay && days.includes(payDay)) return payDay;
+  if (C.plan.payDay && days.includes(C.plan.payDay)) return C.plan.payDay;
   const t = +C.plan.today.slice(8, 10);
   return days.includes(t) ? t : days[days.length - 1];
 }
@@ -707,7 +742,7 @@ const shortDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', 
 /* ---------- summary ---------- */
 function renderSummary() {
   const data = readForm(), secs = cards();
-  let total = 0, waiting = 0, later = 0;
+  let total = 0, waiting = 0, later = 0, payers = 0;
   const blocks = [], names = [];
   data.players.forEach((p, n) => {
     const sec = secs[n], cost = playerCost(sec, p);
@@ -715,6 +750,7 @@ function renderSummary() {
     const name = `${p.firstName} ${p.lastName}`.trim() || `Player ${n + 1}`;
     names.push(p.firstName || `Player ${n + 1}`);
     total += cost.total;
+    if (cost.total > 0 && !cost.waits) payers++;
     later += cost.later || 0;
     if (cost.waits) waiting++;
     blocks.push(`<li class="sumplayer"><button type="button" class="sumname" data-open="${n}"><b>${esc(name)}</b><span>${cost.o ? (cost.waits ? (cost.later ? money(cost.later) : '$0') : money(cost.total)) : '—'}</span></button>
@@ -730,12 +766,27 @@ function renderSummary() {
       : waiting ? `<p class="note">Players in line aren’t charged. If a spot opens, we’ll email you a link to pay for it.</p>` : ''}`;
   $('sumCount').textContent = `${count} player${count === 1 ? '' : 's'}`;
   // Pay in full, or split it (when the league offers a plan for this total).
+  lastPayers = payers;
   const sched = planSchedule(total);
   if (!sched) payPlan = false;
   $('payChoice').hidden = !sched;
   if (sched) {
     const rest = sched.slice(1), same = rest.every((x) => x.cents === rest[0].cents);
-    const html = `<legend>How would you like to pay?</legend>
+    const dp = C.plan.downCents;
+    // Down-payment campaigns: pay in full is the main path; the plan is a quiet "pay over time" link.
+    // Inside it, 3 payments is the suggestion and "just the minimum today" the smaller alternative.
+    const fin = shortDate(C.plan.finalDate);
+    const th = dp ? thirdsSchedule(total) : null, dn = dp ? downSchedule(total) : null;
+    const when = (xs) => xs.map((x) => `${money(x.cents)} ${shortDate(x.due)}`).join(' · ');
+    const next = C.plan.downNext;
+    const html = dp ? (!payPlan
+      ? `<p class="planoffer"><button type="button" class="linkbtn" data-plan="open">Prefer to pay over time?</button> <span class="sub">${th ? `3 interest-free payments of about ${money(th[1].cents)}` : `Start with ${money(dn[0].cents)} today`}, paid off by ${fin}.</span></p>`
+      : `<legend>Payment plan <span class="sub">· no interest, no fees · paid off by ${fin}</span></legend>
+      ${th ? `<label><input type="radio" name="plankind" value="thirds" ${planKind === 'thirds' ? 'checked' : ''}> <span><b>3 payments of ${money(th[1].cents)}</b>${th[0].cents !== th[1].cents ? ` <span class="sub">(${money(th[0].cents)} today)</span>` : ''}<span class="sub">${when(th)}</span></span></label>` : ''}
+      ${dn ? `<label class="planalt"><input type="radio" name="plankind" value="down" ${planKind === 'down' || !th ? 'checked' : ''}> <span>${th ? 'Or ' : ''}just <b>${money(dn[0].cents)} today</b>${payers > 1 ? ` (${money(dp)} per player)` : ''}, then ${dn.length - 1 === 1 ? `${money(dn[1].cents)} on ${shortDate(dn[1].due)}` : `${dn.length - 1} monthly payments of about ${money(dn.at(-1).cents)}`}<span class="sub">${dn.length > 2 ? when(dn.slice(1)) : ''}${next ? `${dn.length > 2 ? ' · ' : ''}Register by ${shortDate(addDaysIso(next.from, -1))} — after that it’s ${money(next.cents)} per player today.` : ''}</span></span></label>` : ''}
+      ${C.plan.payDays?.length ? `<label class="payday"><span>Charge my payments on the</span><select id="payDay" aria-label="Day of the month for the later payments">${C.plan.payDays.map((d) => `<option value="${d}" ${d === dayFor() ? 'selected' : ''}>${ordinal(d)}</option>`).join('')}</select><span>of each month</span></label>` : ''}
+      <p class="note">Charged automatically to the card you use today; we’ll email a reminder before each payment. <button type="button" class="linkbtn" data-plan="close">Pay in full instead</button></p>`)
+      : `<legend>How would you like to pay?</legend>
       <label><input type="radio" name="payplan" value="full" ${payPlan ? '' : 'checked'}> <span><b>Pay in full — ${money(total)}</b></span></label>
       <label><input type="radio" name="payplan" value="plan" ${payPlan ? 'checked' : ''}> <span><b>${sched.length} payments of ${same ? money(rest[0].cents) : 'about ' + money(rest[0].cents)}</b> — no interest, no fees
         <span class="sub">${money(sched[0].cents)} today, then ${rest.map((x) => `${money(x.cents)} on ${shortDate(x.due)}`).join(', ')}. Charged automatically to the card you use today; we’ll email a reminder before each one.</span></span></label>
@@ -745,7 +796,7 @@ function renderSummary() {
   const now = payPlan && sched ? sched[0].cents : total;
   $('sumTotalLabel').textContent = payPlan && sched ? 'Total' : 'Total today';
   $('sumDue').hidden = !(payPlan && sched);
-  if (payPlan && sched) $('sumDue').innerHTML = `<span>Due today (payment 1 of ${sched.length})</span><span>${money(now)}</span>`;
+  if (payPlan && sched) $('sumDue').innerHTML = `<span>${C.plan.downCents ? 'Due today' : `Due today (payment 1 of ${sched.length})`}</span><span>${money(now)}</span>`;
   $('submit').textContent = total > 0 ? `Continue to payment — ${money(now)}${payPlan && sched ? ' today' : ''}` : later ? 'Save my card & join the line' : waiting ? 'Join the line' : 'Register';
   $('payNote').hidden = !(total > 0 || later);
   $('payNote').textContent = total > 0 ? `You'll pay securely on Stripe's checkout page. Nothing is charged until you finish there.${later ? ' Your card is saved for the players in line, charged only if they get in.' : ''}`
@@ -770,7 +821,7 @@ async function showDone() {
   const show = (r) => {
     const ok = r.status === 'paid' || r.status === 'waitlisted';
     const inLine = r.players.filter((p) => p.line);
-    const lineText = (p) => `<b>#${p.line.pos} in line</b> — ${p.line.card ? `card saved, charged only if ${esc(p.name.split(' ')[0])} gets in` : 'nothing charged'}.${p.line.likely === true ? ' We expect to have room.' : p.line.likely === false ? ' We can’t promise a spot that far down, but we’ll hold the place.' : ''}`;
+    const lineText = (p) => `<b>#${p.line.pos} in line</b> — ${p.line.card ? `card saved, charged only if ${esc(p.name.split(' ')[0])} gets in` : 'nothing charged'}.${p.line.likely === true ? ' We anticipate having room.' : p.line.likely === false ? ' We can’t promise a spot that far down, but we’ll hold the place.' : ''}`;
     $('done').innerHTML = `<section class="regsec"><h2>${r.status === 'paid' ? 'You’re registered!' : r.status === 'waitlisted' ? 'You’re in line' : r.status === 'pending' ? 'Confirming…' : 'This registration wasn’t completed'}</h2>
       ${inLine.length ? `<div class="warnbox earlynote">${r.lineMessage ? `<p class="linemsg">${esc(r.lineMessage)}</p>` : ''}<b>What happens next</b> ${inLine.length > 1 || r.status === 'paid' ? 'Players in line aren’t registered yet.' : 'You’re not registered yet.'} We let families in, in line order${inLine.some((p) => p.line.card) ? `, charge ${r.card ? esc(r.card) : 'the card you saved'}` : ''} and email you. If a spot doesn’t open, nothing is charged.</div>` : ''}
       <ul>${r.players.map((p) => `<li><b>${esc(p.name)}</b> — ${esc(p.program)}: ${p.line ? lineText(p) : PSTATUS[p.status] ?? esc(p.status)}${p.pay_url ? ` <a class="btn primary" href="${esc(p.pay_url)}">Pay to claim the spot</a> <span class="sub">by ${esc(p.pay_by)}</span>` : ''}</li>`).join('')}</ul>
@@ -826,7 +877,7 @@ async function showDone() {
   }
   $('familyQs').innerHTML = fam.map((q) => questionHtml(q, `fq-${q.id}`, draft?.answers?.[q.id])).join('');
   if (draft?.guardian) for (const [k, v] of Object.entries({ gFirst: 'firstName', gLast: 'lastName', gEmail: 'email', gPhone: 'phone', gAddress: 'address', gCity: 'city', gState: 'state', gZip: 'zip' })) $('form').elements[k].value = draft.guardian[v] || '';
-  payPlan = !!draft?.plan; payDay = draft?.payDay || null;
+  payPlan = !!draft?.plan; payDay = draft?.payDay || null; planKind = draft?.planKind === 'down' ? 'down' : 'thirds';
   (draft?.players?.length ? draft.players : [{}]).forEach((p) => playerCard(p));
   renderSummary();
   if (cards().length > 1) openCard(cards().find((sec) => sec._need?.length) || null);
@@ -920,7 +971,9 @@ async function showDone() {
   $('famPanel').addEventListener('change', (e) => { const m = /^fk-(.+)$/.exec(e.target.name || ''); if (m) { FAM.pick[m[1]] = e.target.value; drawFam(); } });
   $('famPanel').addEventListener('keydown', (e) => { if (e.target.id === 'famCode' && e.key === 'Enter') { e.preventDefault(); famAction('verify'); } });
   $('famPanel').addEventListener('input', (e) => { if (e.target.id === 'famCode' && e.target.value.replace(/\D/g, '').length === 6) famAction('verify'); });
-  $('form').addEventListener('input', (e) => { if (e.target.name === 'payplan') payPlan = e.target.value === 'plan'; if (e.target.id === 'payDay') payDay = +e.target.value; renderSummary(); });
+  $('form').addEventListener('input', (e) => { if (e.target.name === 'payplan') payPlan = e.target.value === 'plan'; if (e.target.id === 'payDay') payDay = +e.target.value; if (e.target.name === 'plankind') planKind = e.target.value; renderSummary(); });
+  // "Prefer to pay over time?" / "Pay in full instead"
+  $('payChoice').addEventListener('click', (e) => { const b = e.target.closest('[data-plan]'); if (!b) return; payPlan = b.dataset.plan === 'open'; renderSummary(); if (payPlan) $('payChoice').querySelector('input[name=plankind]:checked')?.focus(); else $('payChoice').querySelector('[data-plan=open]')?.focus(); });
   $('form').onsubmit = async (e) => {
     e.preventDefault();
     $('err').textContent = '';

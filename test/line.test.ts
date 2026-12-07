@@ -18,7 +18,7 @@ const calls: { url: string; body: string }[] = []
 const mails: { to: string[]; subject: string; text: string }[] = []
 let decline = false
 globalThis.fetch = (async (url: string, init: { method?: string; body?: string } = {}) => {
-  const u = String(url), body = init.body ? decodeURIComponent(init.body) : ''
+  const u = String(url), body = init.body ? (u.includes('/emails/') ? init.body : decodeURIComponent(init.body)) : ''
   calls.push({ url: u, body })
   if (u.includes('/emails/batch')) { const m = JSON.parse(init.body!) as typeof mails; mails.push(...m); return new Response(JSON.stringify({ data: m.map((_, i) => ({ id: `em_${i}` })) }), { status: 200 }) }
   if (u.endsWith('/customers')) return new Response(JSON.stringify({ id: 'cus_line' }), { status: 200 })
@@ -172,7 +172,7 @@ test('one opening date: new families take the seats returners aren’t holding, 
   assert.deepEqual(q.players.map((p) => p.waitlisted), [false, false, true])
   assert.equal(q.total, 40000)
   assert.ok(q.players[2]!.early, 'the third saves a card in line')
-  // Two returners still to register would hold seats too: a returner Expected in T-Ball makes it tighter.
+  // Two returners still to register would hold seats too: a returner Anticipated in T-Ball makes it tighter.
   const r = L.createKid('Late Returner', '2021-03-03')
   L.enroll('2027', r.id, { divisionId: d.id, returner: true }, A)
   assert.equal(tball().left, 1)

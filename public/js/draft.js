@@ -9,7 +9,7 @@ const S = { st: null, me: null, home: null, id: null, tab: 'board', live: false,
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
-const dotCls = (s) => ({ Registered: 'Registered', Expected: 'Expected', 'Need to contact': 'Need', 'Not returning': 'Not-returning', Withdrawn: 'Withdrawn', Waitlist: 'Waitlist' }[s] || '');
+const dotCls = (s) => ({ Registered: 'Registered', Anticipated: 'Anticipated', 'Need to contact': 'Need', 'Not returning': 'Not-returning', Withdrawn: 'Withdrawn', Waitlist: 'Waitlist' }[s] || '');
 const isAdmin = () => !!S.st?.canWrite;
 const canSee = () => !!S.st?.canSee; // admins and the Board see notes and the player sheet
 const now = () => Date.now() + S.skew;
@@ -279,7 +279,7 @@ function editPick(key) {
 /* ---------- player sheet: what's happening with one kid, and who said so ----------
    Opens from any name on the board or in the pool. Previous / Next walk the whole
    list (returners team by team, then the pool), so the room can go player by player. */
-const DECIDE = [['yes', 'Coming back', 'Expected'], ['unsure', 'Needs a call', 'Need to contact'], ['no', 'Not returning', 'Not returning']];
+const DECIDE = [['yes', 'Coming back', 'Anticipated'], ['unsure', 'Needs a call', 'Need to contact'], ['no', 'Not returning', 'Not returning']];
 const INTENT_WORD = { yes: 'Coming back', no: 'Not returning', unsure: 'Not sure yet' };
 const when = (at) => { const d = new Date(/Z$|[+-]\d\d:?\d\d$/.test(at) ? at : `${at.replace(' ', 'T')}Z`); return isNaN(d) ? at : d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); };
 const who = (a) => (a?.startsWith('family:') ? 'Family' : a?.startsWith('coach:') ? `Coach ${a.slice(6)}` : a === 'system' ? 'System' : a || '?');
@@ -322,7 +322,7 @@ async function openSheet(id, data) {
     ${reg ? '<p class="psans good"><b>Registered</b> — they’re in. Notes below still help the room.</p>'
       : fam ? `<p class="psans fam"><b>The family answered: ${esc(INTENT_WORD[x.intent])}</b> <span class="sub">${esc(ago)} · only the family can change this</span></p>`
       : x.intent ? `<p class="psans"><b>${esc(DECIDE.find((d) => d[0] === x.intent)?.[1])}</b> <span class="sub">— set by ${x.intentBy === 'coach' ? 'a coach' : 'the league'}${ago ? `, ${esc(ago)}` : ''}; no word from the family directly</span></p>`
-      : x.returner ? '<p class="psans muted">No answer from the family yet — “Expected” is the default for every returner.</p>' : ''}
+      : x.returner ? '<p class="psans muted">No answer from the family yet — “Anticipated” is the default for every returner.</p>' : ''}
     ${can && !reg ? `<fieldset class="psdec"><legend>Decision</legend>${DECIDE.map(([v, l]) => `<label class="${v}"><input type="radio" name="decision" value="${v}" ${cur === v ? 'checked' : ''} ${fam && v !== x.intent ? 'disabled' : ''}><span>${l}</span></label>`).join('')}</fieldset>` : ''}
     ${can ? `<label class="psnote"><span>What’s happening?</span><textarea name="note" rows="3" maxlength="1000" placeholder="e.g. Talked to Mom 11/17 — moving to Lexington in March, out for 2027."></textarea></label>` : ''}
     ${x.contacts.length ? `<div class="pscon">${x.contacts.map((c) => `<div><b>${esc(c.name || 'Parent')}</b>${c.relation ? ` <span class="sub">${esc(c.relation)}</span>` : ''}${c.email ? ` · <a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''}${c.phone ? ` · <a href="tel:${esc(c.phone)}">${esc(c.phone)}</a> · <a href="sms:${esc(c.phone)}">text</a>` : ''}</div>`).join('')}</div>` : '<p class="note">No parent contact on file.</p>'}
@@ -442,12 +442,25 @@ async function refresh() {
   } catch (e) { toast(e.message, true); }
 }
 let refreshTimer;
+/* Live updates. The site is served over HTTP/1.1, where a browser allows only 6 connections per site —
+   each open tab's stream holds one, so a handful of tabs leaves every other request waiting ("pending").
+   A tab in the background lets its stream go, and reconnects (with fresh data) when it's looked at again. */
+let stream = null, dropTimer = null, started = false;
 function connect() {
-  const es = new EventSource('/api/stream');
+  if (stream) return;
+  started = true;
+  const es = (stream = new EventSource('/api/stream'));
   es.addEventListener('change', () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 80); });
   es.onopen = () => { S.live = true; refresh(); };
   es.onerror = () => { S.live = false; if (S.st) { renderWho(); renderClock(); } };
 }
+function disconnect() { if (stream) { stream.close(); stream = null; S.live = false; } }
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(dropTimer);
+  if (document.hidden) dropTimer = setTimeout(disconnect, 30_000); // a quick tab switch keeps it
+  else if (started) connect(); // only once the page has booted and connected the first time
+});
+window.addEventListener('pagehide', disconnect);
 
 (async () => {
   [S.me, S.home] = await Promise.all([call('GET', '/api/me'), call('GET', '/api/home')]);

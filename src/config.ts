@@ -33,6 +33,16 @@ export const config = {
     replyTo: env.MAIL_REPLY_TO || '',          // where parents' replies go
     apiBase: (env.RESEND_API_BASE || 'https://api.resend.com').replace(/\/$/, ''),
   },
+  // Outreach texts through Twilio (https://twilio.com). With no account, texting is off and the composer says so.
+  sms: {
+    accountSid: env.TWILIO_ACCOUNT_SID || '',
+    authToken: env.TWILIO_AUTH_TOKEN || '',
+    messagingServiceSid: env.TWILIO_MESSAGING_SERVICE_SID || '', // preferred: a Messaging Service (handles STOP and the sender pool)
+    from: env.TWILIO_FROM || '',                                   // or a single number, +1XXXXXXXXXX
+    apiBase: (env.TWILIO_API_BASE || 'https://api.twilio.com').replace(/\/$/, ''),
+    // Texts only go out between these hours, league time (TCPA: not before 8am or after 9pm).
+    quietStart: Number(env.SMS_QUIET_START ?? 21), quietEnd: Number(env.SMS_QUIET_END ?? 8),
+  },
   stripe: {
     secretKey: env.STRIPE_SECRET_KEY || '',
     webhookSecret: env.STRIPE_WEBHOOK_SECRET || '',

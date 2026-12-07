@@ -415,6 +415,59 @@ if (addColumn('kids', 'gender', `TEXT NOT NULL DEFAULT ''`))
   db.exec(`UPDATE kids SET gender = (SELECT op.gender FROM order_players op JOIN orders o ON o.id = op.order_id
     WHERE op.kid_id = kids.id AND op.gender IN ('Boy','Girl') ORDER BY o.created_at DESC LIMIT 1)
     WHERE EXISTS (SELECT 1 FROM order_players op WHERE op.kid_id = kids.id AND op.gender IN ('Boy','Girl'))`)
+// Texting (2026-12-07): an outreach goes by email, text or both. A family row may have an email, a phone, or both.
+addColumn('outreach', 'channel', `TEXT NOT NULL DEFAULT 'email' CHECK (channel IN ('email','text','both'))`)
+addColumn('outreach', 'sms_body', `TEXT NOT NULL DEFAULT ''`)
+if (!(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'outreach_messages'").get() as { sql: string }).sql.includes('sms_status')) {
+  // Rebuild: phone-only families have no email, so (outreach, email) can't be unique any more — and email status gains 'none'.
+  db.pragma('foreign_keys = OFF')
+  try {
+    db.transaction(() => {
+      const cols = (db.prepare('PRAGMA table_info(outreach_messages)').all() as { name: string }[]).map((c) => c.name).join(', ')
+      db.exec(`ALTER TABLE outreach_messages RENAME TO outreach_messages_old`)
+      db.exec(`CREATE TABLE outreach_messages (
+        id          TEXT PRIMARY KEY,
+        outreach_id TEXT NOT NULL REFERENCES outreach(id) ON DELETE CASCADE,
+        email       TEXT NOT NULL DEFAULT '',
+        name        TEXT NOT NULL DEFAULT '',
+        kid_ids     TEXT NOT NULL DEFAULT '[]',
+        token       TEXT NOT NULL UNIQUE,
+        status      TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','sent','failed','exported','none')),
+        provider_id TEXT,
+        error       TEXT NOT NULL DEFAULT '',
+        sent_at     TEXT,
+        clicked_at  TEXT,
+        reminders   INTEGER NOT NULL DEFAULT 0,
+        reminded_at TEXT,
+        phone       TEXT NOT NULL DEFAULT '',   -- E.164, '' = not texted
+        sms_status  TEXT NOT NULL DEFAULT 'none' CHECK (sms_status IN ('none','queued','sent','delivered','failed','opted_out','exported')),
+        sms_sid     TEXT,
+        sms_error   TEXT NOT NULL DEFAULT '',
+        sms_sent_at TEXT
+      )`)
+      db.exec(`INSERT INTO outreach_messages (${cols}) SELECT ${cols} FROM outreach_messages_old`)
+      db.exec(`DROP TABLE outreach_messages_old`)
+    })()
+  } finally { db.pragma('foreign_keys = ON') }
+}
+db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outreach_messages_email ON outreach_messages(outreach_id, email) WHERE email <> ''`)
+db.exec(`CREATE INDEX IF NOT EXISTS outreach_messages_phone ON outreach_messages(phone) WHERE phone <> ''`)
+db.exec(`CREATE INDEX IF NOT EXISTS outreach_messages_sid ON outreach_messages(sms_sid) WHERE sms_sid IS NOT NULL`)
+// Every text in or out: replies from parents show up in Outreach (and are forwarded to the reply-to inbox).
+db.exec(`CREATE TABLE IF NOT EXISTS sms_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  at         TEXT NOT NULL DEFAULT (datetime('now')),
+  direction  TEXT NOT NULL CHECK (direction IN ('in','out')),
+  phone      TEXT NOT NULL,
+  body       TEXT NOT NULL DEFAULT '',
+  sid        TEXT,
+  message_id TEXT,                         -- the outreach_messages row it belongs to, if any
+  status     TEXT NOT NULL DEFAULT '',
+  read_at    TEXT
+)`)
+db.exec(`CREATE INDEX IF NOT EXISTS sms_log_phone ON sms_log(phone, at)`)
+// Parents who texted STOP (or whose carrier said so). Never texted again until they text START.
+db.exec(`CREATE TABLE IF NOT EXISTS sms_optouts (phone TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')), source TEXT NOT NULL DEFAULT '')`)
 addColumn('outreach', 'kind', `TEXT NOT NULL DEFAULT 'register' CHECK (kind IN ('register','interest'))`)
 addColumn('enrollments', 'intent', `TEXT NOT NULL DEFAULT '' CHECK (intent IN ('','yes','no','unsure'))`)
 addColumn('enrollments', 'intent_at', 'TEXT')
@@ -433,6 +486,9 @@ if (addColumn('campaigns', 'kind', `TEXT NOT NULL DEFAULT 'standard' CHECK (kind
 // (line_card) and the admin lets them in, guided by anticipated churn — the share of returners still expected who
 // won't be back ({up, stay, div: {divisionId: {up, stay}}}, percents). Spring programs protect returners' seats.
 addColumn('campaigns', 'line_card', `INTEGER NOT NULL DEFAULT 1`)
+// Day-one seats: count the returners we anticipate won't return as open, so new families get in right away
+// (up to that many) instead of waiting in line while returners register.
+addColumn('campaigns', 'churn_seats', `INTEGER NOT NULL DEFAULT 0`)
 addColumn('campaigns', 'line_message', `TEXT NOT NULL DEFAULT ''`) // what families in line are told ('' = the default)
 if (addColumn('campaigns', 'churn', `TEXT NOT NULL DEFAULT '{}'`))
   db.exec(`UPDATE offerings SET protect_at = 0 WHERE protect_at IS NULL AND campaign_id IN (SELECT id FROM campaigns WHERE kind = 'spring')`)
@@ -449,6 +505,8 @@ addColumn('picks', 'sibling', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('campaigns', 'plan_installments', 'INTEGER NOT NULL DEFAULT 0') // 0 = no plan; else total payments, the first at checkout
 addColumn('campaigns', 'plan_final_date', 'TEXT')                         // YYYY-MM-DD: the last payment is due by then
 addColumn('campaigns', 'plan_min_cents', 'INTEGER NOT NULL DEFAULT 0')    // offer a plan only on totals at least this much
+addColumn('campaigns', 'plan_down_steps', "TEXT NOT NULL DEFAULT ''")     // JSON [{from: YYYY-MM-DD, cents}]: the per-player minimum from that date on (later sign-ups pay more up front)
+addColumn('campaigns', 'plan_down_cents', 'INTEGER NOT NULL DEFAULT 0')   // >0: pay at least this per player at checkout, the rest monthly until plan_final_date (earlier sign-ups get more payments)
 addColumn('orders', 'plan', 'INTEGER NOT NULL DEFAULT 0')
 addColumn('orders', 'stripe_customer_id', 'TEXT')
 addColumn('orders', 'stripe_pm_id', 'TEXT')
@@ -506,3 +564,88 @@ db.exec(`CREATE TABLE IF NOT EXISTS family_tokens (
   email      TEXT NOT NULL,
   expires_at TEXT NOT NULL
 )`)
+// "Expected" became "Anticipated": nobody has answered yet — it's our assumption every returner comes back.
+db.exec(`UPDATE enrollments SET status = 'Anticipated' WHERE status = 'Expected'`)
+
+// Schedule: fields and cages (league-wide), and each division's game days and time slots per season.
+db.exec(`CREATE TABLE IF NOT EXISTS sched_resources (
+  id    TEXT PRIMARY KEY,
+  name  TEXT NOT NULL,
+  kind  TEXT NOT NULL DEFAULT 'field' CHECK (kind IN ('field','cage')),
+  sort  INTEGER NOT NULL DEFAULT 0
+)`)
+{
+  const seed = db.prepare('INSERT OR IGNORE INTO sched_resources (id, name, kind, sort) VALUES (?, ?, ?, ?)')
+  ;([['major-field', 'Major Field', 'field'], ['minor-field', 'Minor Field', 'field'], ['rookie-field', 'Rookie Field', 'field'], ['tball-field', 'T-Ball Field', 'field'],
+    ['major-cage', 'Major Cage', 'cage'], ['minor-cage', 'Minor Cage', 'cage'], ['soggy-bottom', 'Soggy Bottom', 'cage']] as const)
+    .forEach(([id, name, kind], i) => seed.run(id, name, kind, i + 1))
+}
+db.exec(`CREATE TABLE IF NOT EXISTS sched_plans (
+  id             TEXT PRIMARY KEY,
+  season_id      TEXT NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+  division_id    TEXT NOT NULL UNIQUE REFERENCES divisions(id) ON DELETE CASCADE,
+  games_per_team INTEGER NOT NULL,
+  playoff_teams  INTEGER NOT NULL DEFAULT 0,          -- single elimination: 8 = quarterfinals, semifinals, final
+  resource_id    TEXT NOT NULL REFERENCES sched_resources(id),  -- the field new games go on
+  notes          TEXT NOT NULL DEFAULT '',
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+)`)
+// A division's own weeknight game times (JSON [[start, end], …]); empty = the league standard.
+if (!(db.prepare('PRAGMA table_info(sched_plans)').all() as { name: string }[]).some((c) => c.name === 'weeknight')) db.exec(`ALTER TABLE sched_plans ADD COLUMN weeknight TEXT NOT NULL DEFAULT ''`)
+db.exec(`CREATE TABLE IF NOT EXISTS sched_slots (
+  id          TEXT PRIMARY KEY,
+  plan_id     TEXT NOT NULL REFERENCES sched_plans(id) ON DELETE CASCADE,
+  resource_id TEXT NOT NULL REFERENCES sched_resources(id),
+  date        TEXT NOT NULL,                      -- YYYY-MM-DD
+  start       TEXT NOT NULL,                      -- HH:MM
+  end         TEXT NOT NULL,
+  kind        TEXT NOT NULL DEFAULT 'league' CHECK (kind IN ('league','r16','qf','sf','final')),
+  note        TEXT NOT NULL DEFAULT ''
+)`)
+// 16-team brackets: older databases only allowed qf/sf/final — rebuild the table to allow a round of 16.
+if (!(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'sched_slots'").get() as { sql: string }).sql.includes("'r16'")) {
+  db.transaction(() => {
+    db.exec(`ALTER TABLE sched_slots RENAME TO sched_slots_old`)
+    db.exec(`CREATE TABLE sched_slots (
+      id          TEXT PRIMARY KEY,
+      plan_id     TEXT NOT NULL REFERENCES sched_plans(id) ON DELETE CASCADE,
+      resource_id TEXT NOT NULL REFERENCES sched_resources(id),
+      date        TEXT NOT NULL,
+      start       TEXT NOT NULL,
+      end         TEXT NOT NULL,
+      kind        TEXT NOT NULL DEFAULT 'league' CHECK (kind IN ('league','r16','qf','sf','final')),
+      note        TEXT NOT NULL DEFAULT ''
+    )`)
+    db.exec(`INSERT INTO sched_slots SELECT * FROM sched_slots_old`)
+    db.exec(`DROP TABLE sched_slots_old`)
+  })()
+}
+db.exec(`CREATE INDEX IF NOT EXISTS sched_slots_plan ON sched_slots(plan_id, date, start)`)
+db.exec(`CREATE INDEX IF NOT EXISTS sched_slots_field ON sched_slots(resource_id, date)`)
+db.exec(`CREATE TABLE IF NOT EXISTS sched_days (
+  plan_id TEXT NOT NULL REFERENCES sched_plans(id) ON DELETE CASCADE,
+  date    TEXT NOT NULL,
+  kind    TEXT NOT NULL CHECK (kind IN ('off','rain','note')),
+  label   TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (plan_id, date)
+)`)
+
+// Every email sent to a registering family, exactly as sent (confirmations, waitlist offers, payment-plan
+// emails), so the league can open any registration and see what the family received.
+db.exec(`CREATE TABLE IF NOT EXISTS order_emails (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id    TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,                  -- confirmation | offer | declined | upcoming | failed | reminder | custom
+  to_email    TEXT NOT NULL,
+  subject     TEXT NOT NULL,
+  text        TEXT NOT NULL,
+  html        TEXT NOT NULL,
+  sent_at     TEXT NOT NULL,
+  ok          INTEGER NOT NULL,
+  error       TEXT NOT NULL DEFAULT '',
+  provider_id TEXT,                           -- Resend's id
+  actor       TEXT NOT NULL DEFAULT ''
+)`)
+db.exec(`CREATE INDEX IF NOT EXISTS order_emails_order ON order_emails(order_id, sent_at)`)
+// The status a player's confirmation email covered (registered / waitlisted): a new one goes out when it changes.
+addColumn('order_players', 'confirmed_status', 'TEXT')

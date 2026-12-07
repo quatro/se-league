@@ -4,7 +4,7 @@ import type { Status } from './text.js'
 // admin and API all agree on the numbers.
 //
 //   capacity = teams x roster size
-//   held     = returners not yet registered (Expected + Need to contact)
+//   held     = returners not yet registered (Anticipated + Need to contact)
 //   open     = capacity - registered - held
 //
 // "Need to contact" returners still hold a seat; bestCaseOpen shows the room
@@ -22,7 +22,7 @@ export interface Seats {
   registered: number          // everyone Registered (returners + new)
   returnersRegistered: number
   newRegistered: number
-  expected: number            // returners still Expected
+  expected: number            // returners still Anticipated
   atRisk: number              // returners marked Need to contact
   held: number                // expected + atRisk
   open: number                // may be negative = over capacity
@@ -41,7 +41,7 @@ export function seats(d: SeatInput, players: SeatPlayer[], warnAt: number): Seat
   const returnersRegistered = n((p) => p.status === 'Registered' && !!p.returner)
   const newRegistered = n((p) => p.status === 'Registered' && !p.returner)
   const registered = returnersRegistered + newRegistered
-  const expected = n((p) => p.status === 'Expected')
+  const expected = n((p) => p.status === 'Anticipated')
   const atRisk = n((p) => p.status === 'Need to contact')
   const held = expected + atRisk
   const open = capacity - registered - held

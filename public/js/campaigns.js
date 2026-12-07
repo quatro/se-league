@@ -37,9 +37,12 @@ async function loadCampaigns() {
   CS.busy = true;
   try {
     CS.list = await call('GET', '/api/admin/campaigns');
+    // A link to /registration/<slug>/<section> picks that registration (once).
+    if (S.deep?.campaign) { const c = CS.list.find((x) => x.slug === S.deep.campaign || x.id === S.deep.campaign); if (c) CS.id = c.id; S.deep.campaign = null; }
     if (!CS.id || !CS.list.some((c) => c.id === CS.id)) CS.id = CS.list[0]?.id ?? null;
     CS.data = CS.id ? await call('GET', CA()) : null;
     renderCampaigns();
+    if (S.tab === 'campaigns') syncUrl();
   } catch (e) { toast(e.message, true); } finally { CS.busy = false; }
 }
 
@@ -58,7 +61,12 @@ function spotLine(o) {
 // Taken = new players registered or waiting; checkouts still in progress are shown but don't hold a spot.
 const spotMeter = (o) => (o.capacity ? `<span class="spotbar" role="img" aria-label="${o.taken} of ${o.capacity} spots taken"><i style="width:${Math.min(100, (100 * o.taken) / o.capacity).toFixed(1)}%"></i></span>` : '');
 // A one-player example for the payment plan: the required fees every program charges.
-const sampleTotal = () => CS.data.items.filter((i) => i.active && i.required && !i.offering_ids.length).reduce((a, i) => a + i.price_cents, 0) || 20500;
+// The required fees for one player in the priciest division (fees can be per division: $250 Majors vs $125 Wee Ball).
+const sampleTotal = () => {
+  const req = CS.data.items.filter((i) => i.active && i.required), offs = CS.data.offerings.filter((o) => o.reg_mode !== 'closed');
+  const forO = (o) => req.filter((i) => !i.offering_ids.length || i.offering_ids.includes(o.id)).reduce((a, i) => a + i.price_cents, 0);
+  return Math.max(0, ...offs.map(forO)) || req.filter((i) => !i.offering_ids.length).reduce((a, i) => a + i.price_cents, 0) || 20500;
+};
 // Same schedule the server makes (src/lib/plans.ts planSchedule; register.js mirrors it too).
 function planPreview(total, n, finalDate) {
   const today = new Date().toLocaleDateString('en-CA');
@@ -70,6 +78,52 @@ function planPreview(total, n, finalDate) {
   const base = Math.floor(total / n), monthly = addM(today, n - 1) <= finalDate;
   return Array.from({ length: n }, (_, k) => ({ due: k === 0 ? today : monthly ? addM(today, k) : dIso(dUtc(today) + Math.round((span * k) / (n - 1)) * 864e5), cents: k === 0 ? total - base * (n - 1) : base }));
 }
+
+// Down-payment plan (src/lib/plans.ts downSchedule): `down` today, the rest monthly on the same day until finalDate.
+function downPreview(total, down, finalDate, start = new Date().toLocaleDateString('en-CA')) {
+  if (!down || !finalDate || total <= down) return null;
+  const dIso = (t) => new Date(t).toISOString().slice(0, 10), dUtc = (d) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
+  const addM = (d, k, day) => { const y = +d.slice(0, 4), m = +d.slice(5, 7) - 1 + k, last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return dIso(Date.UTC(y, m, Math.min(day, last))); };
+  const days = Array.from({ length: 28 }, (_, i) => i + 1).filter((d) => addM(start, 1, d) <= finalDate);
+  const t = Math.min(28, +start.slice(8, 10)), day = days.includes(t) ? t : days.at(-1);
+  const dates = [];
+  if (day) for (let k = 1; dates.length < 12; k++) { const d = addM(start, k, day); if (d > finalDate) break; dates.push(d); }
+  if (!dates.length) { if (Math.round((dUtc(finalDate) - dUtc(start)) / 864e5) < 7) return null; dates.push(finalDate); }
+  const rest = total - down, base = Math.floor(rest / dates.length);
+  return [{ due: start, cents: down }, ...dates.map((due, i) => ({ due, cents: base + (i === 0 ? rest - base * dates.length : 0) }))];
+}
+/* Example sign-up dates for a down-payment plan: today, then the 15th of each month until the final date. */
+function downExamples(total, down, finalDate) {
+  const now = new Date().toLocaleDateString('en-CA'), out = [now];
+  for (let y = +now.slice(0, 4), m = +now.slice(5, 7); out.length < 6; m++) {
+    const d = new Date(Date.UTC(y, m - 1, 15)).toISOString().slice(0, 10);
+    if (d >= finalDate) break; if (d > now) out.push(d);
+  }
+  return out.map((start) => ({ start, s: downPreview(total, down, finalDate, start) }));
+}
+// The per-player minimum on a date: the base, or the latest step started (src/lib/plans.ts downPerPlayer).
+const downOn = (base, steps, d) => (steps || []).filter((s) => s.from <= d).sort((a, b) => a.from.localeCompare(b.from)).at(-1)?.cents ?? base;
+// The suggested 3 payments (src/lib/plans.ts thirdsSchedule): a third today, then two monthly; else evenly to the final date.
+function thirdsPreview(total, finalDate, start) {
+  const dIso = (t) => new Date(t).toISOString().slice(0, 10), dUtc = (d) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
+  const addM = (d, k, day) => { const y = +d.slice(0, 4), m = +d.slice(5, 7) - 1 + k, last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return dIso(Date.UTC(y, m, Math.min(day ?? +d.slice(8, 10), last))); };
+  const days = Array.from({ length: 28 }, (_, i) => i + 1).filter((d) => addM(start, 1, d) <= finalDate);
+  const t = Math.min(28, +start.slice(8, 10)), day = days.includes(t) ? t : days.at(-1);
+  const dates = day ? [1, 2].map((k) => addM(start, k, day)).filter((d) => d <= finalDate) : [];
+  const base = Math.floor(total / 3), first = total - 2 * base;
+  if (dates.length === 2) return [{ due: start, cents: first }, ...dates.map((due) => ({ due, cents: base }))];
+  const span = Math.round((dUtc(finalDate) - dUtc(start)) / 864e5);
+  if (span < 14) return null;
+  const monthly = addM(start, 2) <= finalDate;
+  return [0, 1, 2].map((k) => ({ due: k === 0 ? start : monthly ? addM(start, k) : dIso(dUtc(start) + Math.round((span * k) / 2) * 864e5), cents: k === 0 ? first : base }));
+}
+const downTable = (total, down, finalDate, steps) => {
+  const ex = downExamples(total, down, finalDate).map(({ start }) => ({ start, d: downOn(down, steps, start), s: downPreview(total, downOn(down, steps, start), finalDate, start), t: thirdsPreview(total, finalDate, start) }));
+  const sd = (d) => esc(dayLocal(d).replace(/, \d{4}$/, ''));
+  return `<table class="kt sched"><thead><tr><th>Signs up</th><th>Suggested: 3 payments</th><th>Or the minimum today</th></tr></thead><tbody>${ex.map(({ start, d, s, t }, i) => `<tr><td>${i === 0 ? 'Today' : sd(start)}</td>
+    <td>${t ? `${dollars(t[1].cents)} × 3 <span class="sub">${t.slice(1).map((x) => sd(x.due)).join(', ')}</span>` : '<span class="sub">—</span>'}</td>
+    <td>${s ? `<b>${dollars(d)}</b> today, then ${s.length - 1 === 1 ? `${dollars(s[1].cents)} on ${sd(s[1].due)}` : `${s.length - 1} × about ${dollars(s.at(-1).cents)}, ${sd(s[1].due)} – ${sd(s.at(-1).due)}`}` : '<span class="sub">Too close — pays in full</span>'}</td></tr>`).join('')}</tbody></table>`;
+};
 
 /* ---------- page ---------- */
 function renderCampaigns() {
@@ -134,6 +188,7 @@ function sectionHtml(s) {
         ${dl('Type', `${esc(KINDS[c.kind][0])} <span class="sub">— ${esc(KINDS[c.kind][1])}</span>`)}
         ${dl('Season', esc(String(season)))}
         ${dl('Web address', `<code>/register/${esc(c.slug)}</code>`)}
+        ${c.kind === 'spring' ? dl('Day-one seats', c.churn_seats ? 'On — new families get in right away, up to the returners we anticipate won’t return' : 'Off — when a division is spoken for, new families join the line') : ''}
         ${c.kind === 'spring' ? dl('Waiting line', c.line_card ? 'New families save a card when their division is spoken for; you charge it when you let them in' : 'Free — you send a pay link when a spot opens') : ''}
         ${dl('Intro', c.intro ? `<div class="quote">${esc(c.intro)}</div>` : '<span class="sub">None — the form starts with the parent’s details</span>')}
         ${dl('After registering', c.confirmation ? `<div class="quote">${esc(c.confirmation)}</div>` : '<span class="sub">None — families see the standard “You’re registered” page</span>')}
@@ -143,7 +198,7 @@ function sectionHtml(s) {
     return `<div class="panel"><div class="hd"><h2>Divisions</h2><div class="row">${c.season_id ? '<button class="linkbtn" data-act="fromSeason">Add the season’s divisions</button>' : ''}<button class="btn" data-act="addProg">Add division</button></div></div><div class="bd">
       <p class="note">What a family can register each player for. Families only see the divisions their player’s league age fits.</p>
       <details class="explain"><summary>How spots and the waitlist work</summary>
-        <p>Each division has its own number of spots for <b>new</b> players, and its own rule for when they’re gone: start a free waitlist, or stop taking registrations. Returning players expected back in that division always get in and don’t use a spot. In the spring league, <b>returner protection</b> watches each division’s buffer and sends new players to the waitlist when it gets tight. People on the waitlist count as already in line, so if you add spots they go to the families waiting (offer them from the Waitlist section), not to the next registration.</p></details>
+        <p>Each division has its own number of spots for <b>new</b> players, and its own rule for when they’re gone: start a free waitlist, or stop taking registrations. Returning players we’re holding seats for in that division always get in and don’t use a spot. In the spring league, <b>returner protection</b> watches each division’s buffer and sends new players to the waitlist when it gets tight. People on the waitlist count as already in line, so if you add spots they go to the families waiting (offer them from the Waitlist section), not to the next registration.</p></details>
       <ul class="lrows">${d.offerings.map((o) => {
         const sl = spotLine(o), g = o.guard, ph = PHASE[o.phase], div = o.division_id ? S.st.divisions.find((x) => x.id === o.division_id)?.name : null;
         const ages = o.min_age != null || o.max_age != null ? `Ages ${o.min_age ?? '?'}${o.max_age !== o.min_age ? `–${o.max_age ?? '?'}` : ''}` : 'Any age';
@@ -151,7 +206,7 @@ function sectionHtml(s) {
           <div class="lmain"><div class="lname">${esc(o.name)} ${o.reg_mode === 'closed' ? '<span class="chip">Closed</span>' : `<span class="chip ${ph[1]}">${ph[0]}</span>`}</div>
             <div class="lmeta">${ages}${div ? ` · goes to ${esc(div)}` : o.division_id ? '' : ' · standalone'}${o.capacity != null && o.reg_mode === 'open' ? ` · ${o.capacity} spots, then ${o.when_full === 'close' ? 'closes' : 'waitlist'}` : ''}</div>
             ${o.description ? `<div class="ldesc">${esc(o.description)}</div>` : ''}
-            ${g && o.reg_mode !== 'closed' ? `<div class="guard ${o.phase !== 'open' || (g.protectAt == null && g.buffer <= 10) ? 'on' : ''}"><b>Buffer ${g.buffer}</b> <span>= ${g.capacity - g.registered} open seats − ${g.outstanding} returners still to register${g.waitlist ? ` − ${g.waitlist} waiting` : ''}</span>
+            ${g && o.reg_mode !== 'closed' ? `<div class="guard ${o.phase !== 'open' || (g.protectAt == null && g.buffer <= 10) ? 'on' : ''}"><b>Buffer ${g.buffer}</b> <span>= ${g.capacity - g.registered} open seats − ${g.outstanding} returners still to register${g.anticipated ? ` + ${g.anticipated} anticipated not returning` : ''}${g.waitlist ? ` − ${g.waitlist} waiting` : ''}</span>
               <span class="sub ${g.protectAt == null && g.buffer <= 10 ? 'warn-text' : ''}">${g.protectAt == null ? (g.buffer <= 10 ? 'Protection off — new players could take seats returners need' : 'Protection off') : `Protects returners at ${g.protectAt} or fewer`}</span></div>` : ''}</div>
           <div class="lstat"><div class="seat ${sl.cls}">${sl.text}</div>${spotMeter(o)}
             <div class="regcounts"><span><b>${o.new_registered}</b> new</span><span><b>${o.returning_registered}</b> returning</span>${o.waitlisted ? `<span class="w"><b>${o.waitlisted}</b> waiting</span>` : ''}${o.in_checkout ? `<span><b>${o.in_checkout}</b> checking out</span>` : ''}</div></div>
@@ -194,12 +249,17 @@ function sectionHtml(s) {
   }
   if (s === 'plan') {
     const on = c.plan_installments >= 2 && c.plan_final_date, ex = sampleTotal(), sched = on ? planPreview(ex, c.plan_installments, c.plan_final_date) : null;
+    const down = on && c.plan_down_cents, downOk = down && downPreview(ex, c.plan_down_cents, c.plan_final_date), steps = (() => { try { return c.plan_down_steps ? JSON.parse(c.plan_down_steps) : []; } catch { return []; } })();
     return `<div class="panel"><div class="hd"><h2>Payment plan</h2><button class="btn ${on ? '' : 'primary'}" data-act="plan">${on ? 'Change' : 'Set up a payment plan'}</button></div><div class="bd">
-      ${on ? `<p class="lead">Families can split their total into <b>${c.plan_installments} payments</b>, the last by <b>${esc(dayLocal(c.plan_final_date))}</b>${c.plan_min_cents ? `, when their total is <b>${cash(c.plan_min_cents)}</b> or more` : ''}. No interest, no fees.</p>
+      ${down ? `<p class="lead"><b>Pay in full</b> is the main option at checkout. Under a quieter “Prefer to pay over time?”, families are offered <b>3 payments</b> (a third today), or just <b>${cash(c.plan_down_cents)} per player</b> today${steps.length ? steps.map((s) => ` (<b>${cash(s.cents)}</b> from ${esc(dayLocal(s.from))})`).join('') : ''} with the rest monthly. Either way it’s <b>paid off by ${esc(dayLocal(c.plan_final_date))}</b>${c.plan_min_cents ? `, for totals of ${cash(c.plan_min_cents)} or more` : ''}. No interest, no fees.</p>
+        ${downOk ? `<div><h3 class="subhd">Example: one player, ${cash(ex)}</h3>${downTable(ex, c.plan_down_cents, c.plan_final_date, steps)}</div>`
+          : `<div class="alertbox"><b>Families aren’t being offered this plan.</b> The paid-off date, ${esc(dayLocal(c.plan_final_date))}, is ${c.plan_final_date <= new Date().toLocaleDateString('en-CA') ? 'past' : 'less than a week away'}. <button class="linkbtn" data-act="plan">Pick a new date</button></div>`}
+        <p class="note">Families pick the day of the month for their payments. The minimum is per player: two players means ${cash(2 * c.plan_down_cents)} today; a player joining the waiting line doesn’t count until they get in. Cards are saved at checkout and charged on the dates, with an email reminder 3 days before each. Declined cards are retried and show in <b>Finance</b>.</p>`
+      : on ? `<p class="lead">Families can split their total into <b>${c.plan_installments} payments</b>, the last by <b>${esc(dayLocal(c.plan_final_date))}</b>${c.plan_min_cents ? `, when their total is <b>${cash(c.plan_min_cents)}</b> or more` : ''}. No interest, no fees.</p>
         ${sched ? `<div><h3 class="subhd">Example: one player, ${cash(ex)}, registering today</h3><table class="kt sched">${sched.map((x, k) => `<tr><td>${k === 0 ? 'Today, at checkout' : esc(dayLocal(x.due))}</td><td class="num">${dollars(x.cents)}</td></tr>`).join('')}</table></div>`
           : `<div class="alertbox"><b>Families aren’t being offered this plan.</b> ${c.plan_final_date <= new Date().toLocaleDateString('en-CA') ? `The last payment date, ${esc(dayLocal(c.plan_final_date))}, has already passed.` : 'The last payment date is too close for this many payments — they need to be at least a week apart.'} <button class="linkbtn" data-act="plan">Pick a new date</button></div>`}
         <p class="note">The first payment is taken at checkout and the card is saved; the rest are charged on their dates, with an email reminder 3 days before each. Declined cards are retried and show in <b>Finance</b>.</p>`
-      : `<p class="lead">Off — families pay in full at checkout.</p><p class="note">Turn it on to let families split their total into 2–6 equal payments with no interest or fees. The league collects them automatically from the card used at checkout; missed payments show in <b>Finance</b>.</p>`}
+      : `<p class="lead">Off — families pay in full at checkout.</p><p class="note">Turn it on to let families pay a set amount per player at checkout and the rest monthly (or split it into equal payments), with no interest or fees. The league collects them automatically from the card used at checkout; missed payments show in <b>Finance</b>.</p>`}
     </div></div>`;
   }
   if (s === 'waitlist') return waitlistPanel(d);
@@ -221,8 +281,8 @@ function waitlistPanel(d) {
   const fc = (f) => {
     if (!f) return '';
     const n = (x, w) => `${x} ${w}${x === 1 ? '' : 's'}`;
-    return `<p class="forecast"><b>${f.room ? `Room expected for about the first ${f.room} in line` : 'No room expected yet'}</b>
-      <span class="sub">${f.capacity} spots − ${f.registered} registered − ${f.outstanding} returners still to register = ${f.open < 0 ? `${-f.open} over` : `${f.open} open now`}${f.expectedOut ? `, plus ~${f.expectedOut} returners we expect won’t be back (of ${f.up} moving up and ${f.stay} staying${f.sure ? `; ${n(f.sure, 'family')} said yes` : ''})` : ''}.</span></p>`;
+    return `<p class="forecast"><b>${f.room ? `Room anticipated for about the first ${f.room} in line` : 'No room anticipated yet'}</b>
+      <span class="sub">${f.capacity} spots − ${f.registered} registered − ${f.outstanding} returners still to register = ${f.open < 0 ? `${-f.open} over` : `${f.open} open now`}${f.expectedOut ? `, plus ~${f.expectedOut} returners we anticipate won’t return (of ${f.up} moving up and ${f.stay} staying${f.sure ? `; ${n(f.sure, 'family')} said yes` : ''})` : ''}.</span></p>`;
   };
   const row = (p, w) => `<tr data-wp="${esc(p.id)}" class="${w.forecast && p.pos === w.forecast.room && p.pos < w.players.length ? 'cutline' : ''}"><td class="num"><b>${p.pos}</b></td>
     <td><button class="linkbtn" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.name)}</button>${w.forecast ? (p.pos <= w.forecast.room ? ' <span class="chip good">Likely</span>' : '') : ''}${p.error ? `<div class="err-text sub">${esc(p.error)}</div>` : ''}</td>
@@ -230,6 +290,7 @@ function waitlistPanel(d) {
     <td class="num">${dollars(p.due_cents)}${spring ? `<div class="sub">${p.card ? esc(p.card) : 'No card'}</div>` : ''}</td><td>${state(p)}</td>
     <td style="white-space:nowrap">${p.card && p.status === 'waitlisted' ? `<button class="btn primary mini" data-laccept="${esc(p.id)}" data-who="${esc(p.name)}" data-due="${p.due_cents}" data-card="${esc(p.card)}" data-room="${w.forecast ? w.forecast.room : ''}" data-open="${w.forecast ? w.forecast.open : ''}" data-pos="${p.pos}" data-program="${esc(w.program)}">Let in</button> ` : ''}${p.offer_url ? `<button class="mini" data-copy="${esc(p.offer_url)}">Copy pay link</button> ` : ''}${p.card && p.status === 'waitlisted' ? '' : `<button class="mini" data-offer="${esc(p.id)}" data-who="${esc(p.name)}" data-due="${p.due_cents}">${p.status === 'waitlisted' ? 'Offer the spot' : 'Offer again'}</button> `}<button class="mini" data-remove="${esc(p.id)}">Remove</button></td></tr>`;
   return `<div class="panel"><div class="hd"><h2>${spring ? 'Waiting line' : 'Waitlist'}</h2>${spring && d.churn && canEdit() ? '<span class="row"><button class="btn" data-linemsg>Message to families</button><button class="btn" data-churn>Anticipated churn</button></span>' : ''}</div><div class="bd">
+    ${spring && c.churn_seats ? `<p class="forecast"><b>Day-one seats are on.</b> <span class="sub">New families get in right away until the seats we anticipate returners won’t use are gone, then join this line. Families already in line keep their place — let them in first.</span></p>` : ''}
     <p class="note">First come, first served.${spring ? ` New families wait here when every seat in a division is spoken for — returners still to register hold theirs.${c.line_card ? ' Families in line save a card; <b>Let in</b> charges it and registers the player.' : ''}` : ''}
       <b>Offer the spot</b> gives a family a personal pay link with a deadline${d.mail ? ' and emails it to them' : ' to send them (email isn’t set up yet, so copy it)'}.${spring && d.churn ? ` “Likely” uses your anticipated churn: ${d.churn.up}% of returners moving up and ${d.churn.stay}% staying won’t be back (per-division changes under <b>Anticipated churn</b>).` : ''}</p>
     ${spring ? `<blockquote class="linemsg">${esc(c.line_message || d.defaultLineMessage)}</blockquote>` : ''}
@@ -259,7 +320,7 @@ function playersPanel(d) {
       ${rows.map((x) => `<tr class="${CS.pf.div === x.o.id ? 'on' : ''}"><td><button class="linkbtn" data-pdiv="${esc(x.o.id)}" data-pshow="signed"><b>${esc(x.o.name)}</b></button></td>
         <td class="num">${x.ret}</td><td class="num">${x.neu}</td><td class="num">${cell(x.ret + x.neu, x.o.id, 'registered')}</td>${spring ? `<td class="num">${cell(x.out, x.o.id, 'returners')}</td>` : ''}
         <td class="num">${cell(x.line, x.o.id, 'line', 'warn-text')}</td><td class="num">${cell(x.owes, x.o.id, 'owes', 'warn-text')}</td>
-        <td class="num sub">${x.o.guard ? `${Math.max(0, x.o.guard.capacity - x.o.guard.registered - x.o.guard.outstanding)} open of ${x.o.guard.capacity}` : x.o.capacity != null ? `${x.o.taken ?? 0} of ${x.o.capacity} taken` : '—'}</td></tr>`).join('')}
+        <td class="num sub" title="Seats a new family can take right now${x.o.guard?.anticipated ? ', counting returners we anticipate won’t return' : ''}">${x.o.guard ? `${Math.max(0, x.o.guard.buffer)} open of ${x.o.guard.capacity}${x.o.guard.anticipated ? `<div class="c2">incl. ${x.o.guard.anticipated} anticipated</div>` : ''}` : x.o.capacity != null ? `${x.o.taken ?? 0} of ${x.o.capacity} taken` : '—'}</td></tr>`).join('')}
       <tr class="tot"><td><button class="linkbtn" data-pdiv="" data-pshow="signed"><b>All divisions</b></button></td><td class="num">${sum('ret')}</td><td class="num">${sum('neu')}</td><td class="num">${sum('ret') + sum('neu')}</td>${spring ? `<td class="num">${sum('out')}</td>` : ''}<td class="num">${sum('line')}</td><td class="num">${sum('owes')}</td><td></td></tr></table></div>
     <div class="row plfilters">
       <input type="search" data-pf="q" placeholder="Search player or family" value="${esc(CS.pf.q)}" aria-label="Search players">
@@ -323,7 +384,7 @@ function renderPlayers() {
   const reg = (p) => {
     const [l, c] = REG_STATE[p.status] ?? [p.status, ''];
     const extra = p.status === 'waitlisted' && p.line_pos ? ` #${p.line_pos}` : '';
-    const sub = p.status === 'returner' ? [p.est, PL_INTENT[p.intent]].filter(Boolean).join(' · ') : p.status === 'offered' ? `Pay by ${when(p.offer_expires_at)}` : p.status === 'registered' && p.in_se ? 'In SportsEngine' : '';
+    const sub = p.status === 'returner' ? (PL_INTENT[p.intent] || (p.est === 'Need to contact' ? 'Need to contact' : 'Hasn’t responded yet')) : p.status === 'offered' ? `Pay by ${when(p.offer_expires_at)}` : p.status === 'registered' && p.in_se ? 'In SportsEngine' : '';
     return two(st(c, `${l}${extra}`), [sub && esc(sub), p.error && `<span class="err-text">${esc(p.error)}</span>`].filter(Boolean).join('<br>'));
   };
   el.innerHTML = '<tr><th>Player</th><th>Division</th><th>Registration</th><th>Payment</th><th>Family</th><th>Signed up</th><th></th></tr>'
@@ -333,7 +394,7 @@ function renderPlayers() {
       <td>${two(esc(p.family || '—'), [p.phone, p.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>'))}</td>
       <td class="c2" style="white-space:nowrap" title="${esc(when(p.signed_up))}">${p.signed_up ? esc(when(p.signed_up).replace(/,? \d+:\d+ [AP]M$/, '')) : ''}</td>
       <td style="white-space:nowrap">${actions(p)}</td></tr>`).join('')
-      : `<tr><td colspan="7" class="note">${CS.pf.show === 'returners' ? 'Every returner expected back has registered.' : 'No players match.'}</td></tr>`);
+      : `<tr><td colspan="7" class="note">${CS.pf.show === 'returners' ? 'Every returner we’re holding a seat for has registered.' : 'No players match.'}</td></tr>`);
 }
 
 /* Test (sandbox) or live payments, for every new checkout. Orders already made keep their own account. */
@@ -379,7 +440,7 @@ function acceptLineDialog(btn) {
   const counting = open != null && open <= 0;
   openDialog(`<div class="dlg"><h2>Let ${esc(who)} in?</h2>
     <p>We’ll charge <b>${dollars(+btn.dataset.due)}</b> to ${esc(btn.dataset.card || 'the card their family saved')}, register ${esc(first)} in ${esc(btn.dataset.program)} and email the family a receipt.</p>
-    ${counting ? `<div class="alertbox">Every ${esc(btn.dataset.program)} seat is still spoken for by registered players and returners who haven’t signed up yet — letting ${esc(first)} in counts on some of those returners not coming back.${beyond ? ` ${esc(first)} is #${btn.dataset.pos}, past the ${room} your churn forecast expects room for.` : ''}</div>` : ''}
+    ${counting ? `<div class="alertbox">Every ${esc(btn.dataset.program)} seat is still spoken for by registered players and returners who haven’t signed up yet — letting ${esc(first)} in counts on some of those returners not coming back.${beyond ? ` ${esc(first)} is #${btn.dataset.pos}, past the ${room} your anticipated churn makes room for.` : ''}</div>` : ''}
     <p class="note">If the card is declined, the family gets a pay link good for 3 days${CS.data.mail ? ' by email' : ' (copy it from this list — email isn’t set up yet)'}.</p>
     <div class="row"><button class="btn primary" id="lGo">Charge &amp; register</button><span class="spacer"></span><button class="btn" data-close>Cancel</button></div></div>`, (dl) => {
     dl.querySelector('#lGo').onclick = async (e) => {
@@ -400,20 +461,22 @@ function churnDialog() {
   const ch = CS.data.churn, c = CS.data.campaign;
   const out = (r, up, stay) => Math.floor((r.up * up + r.stay * stay) / 100);
   editDialog(`<form class="dlg churndlg"><h2>Anticipated churn</h2>
-    <p class="note">Of the returners still expected back, the percent you think won’t sign up. It only guides the waiting line — “Likely” and what families are told — nobody is registered or bumped by it. Families who answered <b>yes</b> on the interest check count as coming back.</p>
+    <p class="note">Of the returners we’re holding seats for, the percent we anticipate won’t return. It guides the waiting line — “Likely” and what families are told — and, if you turn on day-one seats below, how many new families get in right away. Families who answered <b>yes</b> on the interest check count as coming back.</p>
     <div class="fld2">${fld('Moving up into a new division', `<input type="number" name="up" min="0" max="100" step="1" value="${ch.up}">`, '% — e.g. T-Ball → Rookie')}${fld('Staying in the same division', `<input type="number" name="stay" min="0" max="100" step="1" value="${ch.stay}">`, '% — e.g. a second year of Rookie')}</div>
-    <div class="scroll"><table class="kt"><tr><th>Division</th><th class="num">Moving up</th><th class="num">Staying</th><th class="num">Up %</th><th class="num">Stay %</th><th class="num">Not back</th></tr>
+    <div class="scroll"><table class="kt"><tr><th>Division</th><th class="num">Moving up</th><th class="num">Staying</th><th class="num">Up %</th><th class="num">Stay %</th><th class="num">Anticipated not returning</th></tr>
     ${ch.divisions.map((r) => `<tr data-div="${esc(r.divisionId)}"><td>${esc(r.name)}</td><td class="num">${r.up}</td><td class="num">${r.stay}</td>
       <td class="num"><input type="number" class="mini-in" name="up-${esc(r.divisionId)}" min="0" max="100" step="1" placeholder="${ch.up}" value="${r.rates ? r.rates.up : ''}" aria-label="${esc(r.name)} moving up percent"></td>
       <td class="num"><input type="number" class="mini-in" name="stay-${esc(r.divisionId)}" min="0" max="100" step="1" placeholder="${ch.stay}" value="${r.rates ? r.rates.stay : ''}" aria-label="${esc(r.name)} staying percent"></td>
       <td class="num"><b data-out>${r.expectedOut}</b></td></tr>`).join('')}</table></div>
     <p class="note">Leave a division blank to use the defaults above.</p>
+    <div class="dayone"><label class="chk"><input type="checkbox" name="cseats" ${c.churn_seats ? 'checked' : ''}> <b>Day-one seats:</b> let new families in right away, up to the number we anticipate won’t return</label>
+      <small class="sub">New families register and pay immediately until those seats are gone, then join the line. If more returners come back than anticipated, a division can end up with more players than seats — be ready to add a roster spot or a team.</small></div>
     <label class="chk"><input type="checkbox" name="lcard" ${c.line_card ? 'checked' : ''}> Families joining the line save a card (charged only when you let them in)</label>
     ${footer()}</form>`, (f) => {
     const num = (n) => (f.elements[n].value === '' ? null : +f.elements[n].value);
     const div = {};
     for (const r of ch.divisions) { const up = num(`up-${r.divisionId}`), stay = num(`stay-${r.divisionId}`); if (up != null || stay != null) div[r.divisionId] = { up: up ?? num('up') ?? 0, stay: stay ?? num('stay') ?? 0 }; }
-    return act('PATCH', CA(), { name: c.name, churn: { up: num('up') ?? 0, stay: num('stay') ?? 0, div }, line_card: f.elements.lcard.checked }, 'Saved');
+    return act('PATCH', CA(), { name: c.name, churn: { up: num('up') ?? 0, stay: num('stay') ?? 0, div }, line_card: f.elements.lcard.checked, churn_seats: f.elements.cseats.checked }, 'Saved');
   });
   // Live totals as they type.
   const f = $('dlg').querySelector('form');
@@ -495,11 +558,39 @@ function renderOrders() {
       <td>${o.players.map((p) => `<div class="oplayer"><button class="linkbtn" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.first_name)} ${esc(p.last_name)}</button>
         <span class="sub">${esc(p.program)}${p.prior_match === 'new' ? ' · new' : p.prior_match ? ' · returning' : ''}${p.status !== 'registered' ? ` · ${esc(p.status)}` : ''}</span>${p.wait_pos ? ` <span class="pill wait">waitlist #${p.wait_pos}</span>` : ''}</div>`).join('')}</td>
       <td class="num">${dollars(o.total_cents)}${o.stripe_mode === 'test' ? '<div class="sub">test</div>' : ''}</td>
-      <td><span class="tag ${sc}">${esc(sl)}</span></td>
+      <td><span class="tag ${sc}">${esc(sl)}</span>${['paid', 'waitlisted'].includes(o.status) || o.emails?.sent ? `<div><button class="linkbtn ordmail ${o.emails?.confirmed ? '' : 'warn'}" data-emails title="See every email this family got">${o.emails?.confirmed ? '✉ Confirmation sent' : '✉ No confirmation yet'}${o.emails?.sent > 1 ? ` · ${o.emails.sent} emails` : ''}</button></div>` : ''}</td>
       <td><input type="checkbox" data-synced ${o.se_synced_at ? 'checked' : ''} ${o.status === 'paid' ? '' : 'disabled'} aria-label="Entered in SportsEngine"
         title="${o.status === 'paid' ? 'Tick once this family is entered in SportsEngine' : 'Only paid registrations go into SportsEngine'}"></td>
       <td class="notecell">${noteHtml(o)}</td></tr>`;
     }).join('') : '<tr><td colspan="7" class="note">No orders here.</td></tr>');
+}
+
+/* ---------- the emails a family got for one registration, exactly as sent ---------- */
+const MAIL_KIND = { confirmation: 'Registration confirmation', offer: 'Waitlist spot offered', declined: 'Card declined', upcoming: 'Payment coming up', failed: 'Payment didn’t go through', reminder: 'Payment reminder', custom: 'Email from the league' };
+// The email itself, in a sandboxed frame so its styles (and anything in it) stay out of the page.
+const mailFrame = (html) => `<iframe class="mailframe" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(`<!doctype html><meta charset="utf-8"><base target="_blank"><body style="margin:12px;background:#fff">${html}</body>`)}"></iframe>`;
+async function emailsDialog(orderId) {
+  const d = await act('GET', CA(`/orders/${encodeURIComponent(orderId)}/emails`)); if (!d) return;
+  const o = CS.data.orders.find((x) => x.id === orderId), fam = o ? `${o.guardian.firstName} ${o.guardian.lastName}` : 'this family';
+  const sentConf = d.emails.some((m) => m.kind === 'confirmation' && m.ok);
+  openDialog(`<div class="dlg maildlg"><h2>Emails to ${esc(fam)}</h2>
+    <p class="sub">Every email this family got for this registration, exactly as it was sent.${o?.guardian.email ? ` Sent to ${esc(o.guardian.email)}.` : ''}</p>
+    ${d.emails.length ? `<div class="maillist">${d.emails.map((m, i) => `<details class="mailitem" ${i === 0 ? 'open' : ''}>
+      <summary><b>${esc(MAIL_KIND[m.kind] || m.kind)}</b> <span class="sub">${esc(whenLocal(m.sent_at))} · to ${esc(m.to_email)}${m.actor && !['registration', 'plans'].includes(m.actor) ? ` · sent by ${esc(m.actor)}` : ''}</span>
+        ${m.ok ? '<span class="tag ok">Sent</span>' : `<span class="tag bad" title="${esc(m.error)}">Failed</span>`}</summary>
+      ${m.ok ? '' : `<p class="note err">${esc(m.error)}</p>`}
+      <div class="mailsubj"><span class="sub">Subject</span> ${esc(m.subject)}</div>${mailFrame(m.html)}</details>`).join('')}</div>`
+      : '<p class="note">No emails sent for this registration yet.</p>'}
+    ${d.preview ? `<details class="mailitem" ${d.emails.length ? '' : 'open'}><summary><b>${sentConf ? 'The confirmation as it would read today' : 'Preview: the confirmation this family will get'}</b> <span class="sub">not sent — reflects payments and changes since</span></summary>
+      <div class="mailsubj"><span class="sub">Subject</span> ${esc(d.preview.subject)}</div>${mailFrame(d.preview.html)}</details>` : ''}
+    <div class="row dlgfoot">${d.preview ? `<button class="btn ${sentConf ? '' : 'primary'}" type="button" data-sendconf>${sentConf ? 'Send the confirmation again' : 'Send the confirmation'}</button>` : ''}<span class="spacer"></span><button class="btn" data-close>Close</button></div></div>`, (dl) => {
+    const b = dl.querySelector('[data-sendconf]');
+    if (b) b.onclick = async () => {
+      if (sentConf && !b.dataset.armed) { b.dataset.armed = '1'; b.textContent = `Send it again to ${o?.guardian.email || 'the family'}?`; return; }
+      b.disabled = true;
+      if (await act('POST', CA(`/orders/${encodeURIComponent(orderId)}/confirmation`), {})) { await loadCampaigns(); emailsDialog(orderId); } else b.disabled = false;
+    };
+  });
 }
 
 /* ---------- edit dialogs ---------- */
@@ -553,7 +644,7 @@ function programDialog(o) {
       <div data-show="protect">${fld('Start protecting at a buffer of', `<input type="number" name="protectAt" value="${esc(o.protect_at ?? 10)}" min="0" max="500" style="max-width:120px">`, 'For example 10: once only 10 seats are left beyond the returners still out, new players wait.')}</div>
     </div>` : ''}
     <div class="spotbox" data-show="open">
-      ${fld('Spots for new players', `<input type="number" name="cap" value="${esc(o.capacity ?? '')}" min="0" placeholder="No limit" style="max-width:160px">`, `Leave blank for no limit. Returning players expected back always get in and don’t use a spot.${o.id ? ` Taken now: ${o.taken} (${o.new_registered} registered${o.waitlisted ? `, ${o.waitlisted} waiting` : ''}).` : ''}`)}
+      ${fld('Spots for new players', `<input type="number" name="cap" value="${esc(o.capacity ?? '')}" min="0" placeholder="No limit" style="max-width:160px">`, `Leave blank for no limit. Returning players we’re holding seats for always get in and don’t use a spot.${o.id ? ` Taken now: ${o.taken} (${o.new_registered} registered${o.waitlisted ? `, ${o.waitlisted} waiting` : ''}).` : ''}`)}
       <fieldset class="fld radios"><legend>When the spots are gone</legend>
         <label class="chk"><input type="radio" name="whenfull" value="waitlist" ${o.when_full !== 'close' ? 'checked' : ''}> <span><b>Start a waitlist</b> <small>New players sign up free and wait in line; you offer spots from the Waitlist section.</small></span></label>
         <label class="chk"><input type="radio" name="whenfull" value="close" ${o.when_full === 'close' ? 'checked' : ''}> <span><b>Stop taking registrations</b> <small>Families see that this division is full.</small></span></label></fieldset>
@@ -622,20 +713,33 @@ function questionDialog(q) {
 function planDialog() {
   const c = CS.data.campaign, ex = sampleTotal();
   editDialog(`<form class="dlg"><h2>Payment plan</h2>
-    ${fld('Offer', `<select name="n"><option value="0">No payment plan — pay in full</option>${[2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${c.plan_installments === n ? 'selected' : ''}>${n} payments</option>`).join('')}</select>`)}
-    <div data-show="on"><div class="fld2">${fld('Last payment by', `<input type="date" name="final" value="${esc(c.plan_final_date || '')}">`)}
+    ${fld('Offer', `<select name="n"><option value="0">No payment plan — pay in full</option><option value="down" ${c.plan_installments && c.plan_down_cents ? 'selected' : ''}>Pay part at checkout, the rest monthly</option>${[2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${c.plan_installments === n && !c.plan_down_cents ? 'selected' : ''}>${n} equal payments</option>`).join('')}</select>`)}
+    <div data-show="down"><div class="fld2">${fld('Minimum at checkout, per player', `<div class="prefix"><span>$</span><input type="number" name="down" min="1" step="1" value="${Math.round((c.plan_down_cents || 5000) / 100)}"></div>`, 'Three players = three times this. 3 equal payments are suggested first.')}
+      ${(() => { let st = null; try { st = JSON.parse(c.plan_down_steps || '[]')[0] || null; } catch { /* */ } return fld('Goes up to', `<div class="row" style="gap:6px;flex-wrap:nowrap"><div class="prefix"><span>$</span><input type="number" name="stepc" min="0" step="1" value="${st ? Math.round(st.cents / 100) : ''}" placeholder="—" style="width:90px"></div><span class="sub">from</span><input type="date" name="stepd" value="${esc(st?.from || '')}"></div>`, 'Optional: a bigger minimum for later sign-ups'); })()}</div></div>
+    <div data-show="on"><div class="fld2">${fld('Paid off by', `<input type="date" name="final" value="${esc(c.plan_final_date || '')}">`, 'e.g. Opening Day')}
       ${fld('Only for totals of at least', `<div class="prefix"><span>$</span><input type="number" name="min" min="0" step="1" value="${Math.round((c.plan_min_cents || 0) / 100)}"></div>`, '0 = any total')}</div>
       <div class="planex" id="planEx"></div></div>
     ${footer()}</form>`, (f) => {
-    const n = +f.elements.n.value;
+    const v = f.elements.n.value, isDown = v === 'down', n = isDown ? 12 : +v;
     if (n && !f.elements.final.value) { toast('Pick the date the last payment is due', true); return null; }
-    return act('PATCH', CA(), { name: c.name, plan_installments: n, plan_final_date: n ? f.elements.final.value : null, plan_min_cents: Math.round(+f.elements.min.value * 100) || 0 }, n ? 'Payment plan saved' : 'Payment plan turned off');
+    if (isDown && !(+f.elements.down.value > 0)) { toast('Set the amount due at checkout', true); return null; }
+    const stc = Math.round(+f.elements.stepc.value * 100), std = f.elements.stepd.value;
+    if (isDown && (stc > 0) !== !!std) { toast('Give the higher minimum both an amount and a date (or clear both)', true); return null; }
+    return act('PATCH', CA(), { name: c.name, plan_installments: n, plan_final_date: n ? f.elements.final.value : null, plan_min_cents: Math.round(+f.elements.min.value * 100) || 0, plan_down_cents: isDown ? Math.round(+f.elements.down.value * 100) : 0, plan_down_steps: isDown && stc > 0 && std ? [{ from: std, cents: stc }] : [] }, n ? 'Payment plan saved' : 'Payment plan turned off');
   });
   const f = $('dlg').querySelector('form');
   const sync = () => {
-    const n = +f.elements.n.value, s = planPreview(ex, n, f.elements.final.value);
+    const v = f.elements.n.value, isDown = v === 'down', n = isDown ? 12 : +v, fin = f.elements.final.value, dn = Math.round(+f.elements.down.value * 100);
+    const s = isDown ? null : planPreview(ex, n, fin);
     f.querySelector('[data-show=on]').hidden = !n;
-    $('planEx').innerHTML = !n ? '' : !f.elements.final.value ? '<p class="note">Pick the last payment date to see the schedule.</p>'
+    f.querySelector('[data-show=down]').hidden = !isDown;
+    if (isDown) {
+      $('planEx').innerHTML = !fin ? '<p class="note">Pick the paid-off date to see the schedule.</p>'
+        : fin <= new Date().toLocaleDateString('en-CA') ? '<p class="warn-text">That date has already passed — pick a date in the future.</p>'
+        : dn > 0 ? `<p class="note">One player at ${cash(ex)}, by sign-up date:</p>${downTable(ex, dn, fin, +f.elements.stepc.value > 0 && f.elements.stepd.value ? [{ from: f.elements.stepd.value, cents: Math.round(+f.elements.stepc.value * 100) }] : [])}` : '';
+      return;
+    }
+    $('planEx').innerHTML = !n ? '' : !fin ? '<p class="note">Pick the last payment date to see the schedule.</p>'
       : s ? `<p class="note">One player at ${cash(ex)}, registering today:</p><table class="kt sched">${s.map((x, k) => `<tr><td>${k === 0 ? 'Today, at checkout' : esc(dayLocal(x.due))}</td><td class="num">${dollars(x.cents)}</td></tr>`).join('')}</table>`
       : f.elements.final.value <= new Date().toLocaleDateString('en-CA') ? '<p class="warn-text">That date has already passed — pick a date in the future.</p>'
       : '<p class="warn-text">Too close — payments need to be at least a week apart. Pick a later date or fewer payments.</p>';
@@ -695,6 +799,7 @@ $('newCamp').onclick = newDialog;
 $('campEditor').addEventListener('click', async (e) => {
   const t = e.target.closest('button,a,[data-kid]'); if (!t) return;
   if (t.matches('[data-note]')) return openNote(t.closest('td'));
+  if (t.matches('[data-emails]')) return emailsDialog(t.closest('[data-ord]').dataset.ord);
   if (t.matches('[data-notesave],[data-notecancel]')) return saveNote(t.closest('td'), t.matches('[data-notesave]'));
   const sec = t.dataset.sec;
   if (sec) {
@@ -704,6 +809,7 @@ $('campEditor').addEventListener('click', async (e) => {
     $('regSection').innerHTML = sectionHtml(sec);
     if (sec === 'orders') renderOrders();
     if (sec === 'players') renderPlayers();
+    syncUrl();
     return;
   }
   const a = t.dataset.act, id = t.dataset.id, d = CS.data;

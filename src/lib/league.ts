@@ -342,8 +342,8 @@ export function enroll(seasonId: string, kidId: string, p: EnrollInput & { prior
   db.prepare(`INSERT INTO enrollments (id, season_id, kid_id, division_id, team_id, returning_team_id, age, returner, status, status_locked,
     division_locked, tryout, rank, prior, notes, se_program, registered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, seasonId, kidId, p.divisionId ?? null, p.teamId ?? null, returner ? p.teamId ?? null : null, p.age ?? null, returner ? 1 : 0,
-      p.status ?? (returner ? 'Expected' : 'Registered'), p.locked ? 1 : 0, p.divisionLocked ? 1 : 0, p.tryout ? 1 : 0, p.rank ?? null,
-      p.prior ?? '', p.notes ?? '', p.seProgram ?? null, (p.status ?? (returner ? 'Expected' : 'Registered')) === 'Registered' ? new Date().toISOString() : null)
+      p.status ?? (returner ? 'Anticipated' : 'Registered'), p.locked ? 1 : 0, p.divisionLocked ? 1 : 0, p.tryout ? 1 : 0, p.rank ?? null,
+      p.prior ?? '', p.notes ?? '', p.seProgram ?? null, (p.status ?? (returner ? 'Anticipated' : 'Registered')) === 'Registered' ? new Date().toISOString() : null)
   audit(actor, 'enrolled', seasonId, kidId, { division: p.divisionId ? division(p.divisionId)?.name : null })
   refreshPools(seasonId)
   changed()

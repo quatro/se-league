@@ -18,7 +18,7 @@ const calls: { url: string; body: string }[] = []
 const mails: { to: string[]; subject: string; text: string }[] = []
 let decline = false
 globalThis.fetch = (async (url: string, init: { method?: string; body?: string } = {}) => {
-  const u = String(url), body = init.body ? decodeURIComponent(init.body) : ''
+  const u = String(url), body = init.body ? (u.includes('/emails/') ? init.body : decodeURIComponent(init.body)) : ''
   calls.push({ url: u, body })
   if (u.includes('/emails/batch')) { const m = JSON.parse(init.body!) as typeof mails; mails.push(...m); return new Response(JSON.stringify({ data: m.map((_, i) => ({ id: `em_${i}` })) }), { status: 200 }) }
   if (u.includes('/checkout/sessions')) return new Response(JSON.stringify({ id: `cs_${calls.length}`, url: `https://checkout.stripe.com/c/pay/cs_${calls.length}`, status: 'open', payment_status: 'unpaid', metadata: {} }), { status: 200 })
@@ -59,6 +59,38 @@ test('schedule: the family picks the day of the month for the later payments', (
   assert.deepEqual(P.payDays(3, '2026-12-20', '2026-11-20'), [], 'not monthly: no day to pick')
 })
 
+test('down-payment plan: $ at checkout, the rest monthly to Opening Day — earlier sign-ups get more payments', () => {
+  const OD = '2027-03-20'
+  // Dec 10 sign-up, payments on the 10th: Jan, Feb, Mar — $50 today, $205 over three months.
+  assert.deepEqual(P.downSchedule(25500, 5000, OD, '2026-12-10'), [
+    { due: '2026-12-10', cents: 5000 }, { due: '2027-01-10', cents: 6834 }, { due: '2027-02-10', cents: 6833 }, { due: '2027-03-10', cents: 6833 }])
+  // A November sign-up gets four; February gets one.
+  assert.equal(P.downSchedule(25500, 5000, OD, '2026-11-10')!.length - 1, 4)
+  assert.deepEqual(P.downSchedule(25500, 5000, OD, '2027-02-10')!.slice(1), [{ due: '2027-03-10', cents: 20500 }])
+  // Paying on the 25th from Dec 25: the March 25th is after Opening Day, so two payments.
+  assert.deepEqual(P.downSchedule(25500, 5000, OD, '2026-12-25', 25)!.map((x) => x.due), ['2026-12-25', '2027-01-25', '2027-02-25'])
+  // No monthly date fits (Feb 25): one payment on Opening Day; inside a week of it, no plan.
+  assert.deepEqual(P.downSchedule(25500, 5000, OD, '2027-02-25')!.slice(1), [{ due: OD, cents: 20500 }])
+  assert.equal(P.downSchedule(25500, 5000, OD, '2027-03-15'), null)
+  // They can pay more today; paying it all isn't a plan.
+  assert.deepEqual(P.downSchedule(25500, 10000, OD, '2026-12-10')!.slice(1).map((x) => x.cents), [5168, 5166, 5166])
+  assert.equal(P.downSchedule(25500, 25500, OD, '2026-12-10'), null)
+  // Pay days: any day whose next-month date is by Opening Day.
+  assert.equal(P.downPayDays(OD, '2027-02-10').length, 20)
+  assert.equal(P.defaultPayDay(OD, '2027-02-25'), 20, 'Feb 25: Mar 1–20 still work')
+  assert.equal(P.defaultPayDay(OD, '2027-03-15'), null)
+  assert.equal(P.defaultPayDay(OD, '2026-12-31'), 28, 'the 31st pays on the 28th')
+  // The suggested plan: thirds a month apart; too late for two months → evenly spaced to Opening Day; inside two weeks → none.
+  assert.deepEqual(P.thirdsSchedule(25500, OD, '2026-12-10'), [{ due: '2026-12-10', cents: 8500 }, { due: '2027-01-10', cents: 8500 }, { due: '2027-02-10', cents: 8500 }])
+  assert.deepEqual(P.thirdsSchedule(25500, OD, '2027-02-10')!.map((x) => x.due), ['2027-02-10', '2027-03-01', '2027-03-20'])
+  assert.ok(P.thirdsSchedule(25500, OD, '2027-02-10')!.every((x) => x.due <= OD), 'last payment by Opening Day')
+  assert.equal(P.thirdsSchedule(25500, OD, '2027-03-10'), null)
+  // The minimum steps up for later sign-ups: $50 per player through December, $100 from January 1.
+  const camp = { plan_down_cents: 5000, plan_down_steps: JSON.stringify([{ from: '2027-01-01', cents: 10000 }]) }
+  assert.deepEqual(['2026-12-31', '2027-01-01', '2027-02-15'].map((d) => P.downPerPlayer(camp, d)), [5000, 10000, 10000])
+  assert.equal(P.downPerPlayer({ plan_down_cents: 5000, plan_down_steps: '' }, '2027-02-15'), 5000)
+})
+
 let cid = ''
 let orderId = ''
 test('checkout with a plan: first payment now, card saved, rest scheduled', async () => {
@@ -96,10 +128,47 @@ test('checkout with a plan: first payment now, card saved, rest scheduled', asyn
   const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as { stripe_customer_id: string; stripe_pm_id: string; card_label: string }
   assert.deepEqual([o.stripe_customer_id, o.stripe_pm_id, o.card_label], ['cus_1', 'pm_1', 'Visa •••• 4242 (exp 4/30)'])
   assert.equal(L.placements('2027').filter((p) => p.status === 'Registered').length, 2)
+  // The family gets a registration confirmation with both kids and the plan, and a copy is kept.
+  await new Promise((res) => setTimeout(res, 20))
+  const conf = mails.filter((m) => /You're registered for 2027 Spring/.test(m.subject))
+  assert.equal(conf.length, 1)
+  assert.deepEqual(conf[0]!.to, ['pat@example.com'])
+  assert.match(conf[0]!.subject, /Ann and Bo/)
+  assert.match(conf[0]!.text, /Ann Kid — T-Ball\nStatus: Registered/)
+  assert.match(conf[0]!.text, /Shirt size: Youth M/)
+  assert.match(conf[0]!.text, /Total: \$410 on a payment plan/)
+  assert.match(conf[0]!.text, /Paid so far: \$102\.50/)
+  assert.match(conf[0]!.text, /charged automatically to Visa •••• 4242/)
+  assert.match(conf[0]!.text, /\/balance\//, 'link to pay early or change the card')
+  const { orderEmails } = await import('../src/lib/maillog.js')
+  const kept = orderEmails(orderId)
+  assert.deepEqual(kept.map((e) => [e.kind, e.ok, e.to_email]), [['confirmation', 1, 'pat@example.com']])
+  assert.match(kept[0]!.html, /✓ Registered/)
+  // The thank-you page confirming the same payment again doesn't send a second one.
+  C.fulfill(orderId, 'pi_first')
+  const R = await import('../src/lib/receipts.js')
+  assert.deepEqual(await R.sendConfirmation(orderId), { sent: false })
+  assert.equal(mails.filter((m) => /You're registered/.test(m.subject)).length, 1)
+  // An admin resend goes out and is kept too.
+  assert.equal((await R.resendConfirmation(orderId, 'vp@league.test')).sent, true)
+  assert.deepEqual(orderEmails(orderId).map((e) => e.actor), ['vp@league.test', 'registration'])
   // A one-kid T-Ball total ($205) is above the $150 minimum too; a plan the campaign doesn't offer is refused.
   C.saveCampaign(cid, { name: '2027 Spring', plan_min_cents: 50000 }, A)
   assert.throws(() => C.quote('2027-spring', fam([kid('Cy')], true)), /isn’t available/)
   C.saveCampaign(cid, { name: '2027 Spring', plan_min_cents: 15000 }, A)
+  // Down-payment plan: $50 per player at checkout (2 kids = $100), the rest monthly to the paid-off date.
+  C.saveCampaign(cid, { name: '2027 Spring', plan_down_cents: 5000 }, A)
+  assert.equal(pub().plan?.downCents, 5000)
+  const two = C.quote('2027-spring', { ...fam([kid('Di'), kid('Ed')], true), planKind: 'down' })
+  assert.equal(two.plan![0]!.cents, 10000, '2 players × $50')
+  assert.equal(two.plan!.reduce((a, x) => a + x.cents, 0), two.total)
+  assert.throws(() => C.quote('2027-spring', { ...fam([kid('Di'), kid('Ed')], true), planKind: 'down', downCents: 7500 }), /at least \$100 today/)
+  assert.equal(C.quote('2027-spring', { ...fam([kid('Di'), kid('Ed')], true), planKind: 'down', downCents: 20000 }).plan![0]!.cents, 20000, 'they can pay more today')
+  // The suggested plan (the default): 3 payments, a third today.
+  const thirds = C.quote('2027-spring', fam([kid('Di'), kid('Ed')], true)).plan!
+  assert.equal(thirds.length, 3)
+  assert.equal(thirds[0]!.cents, two.total - 2 * Math.floor(two.total / 3))
+  C.saveCampaign(cid, { name: '2027 Spring', plan_down_cents: 0 }, A)
 })
 
 test('the scheduler charges what’s due; a decline retries, emails the family a pay link, and shows as A/R', async () => {

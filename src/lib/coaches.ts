@@ -89,7 +89,7 @@ export function coachView(seasonId: string, email: string) {
     season: { id: s.id, year: s.year, status: s.status }, teams: mine, divisions: ds.map((d) => d.name),
     rosters: mine.map((t) => ({ ...t, keepsTeams: !!division(team(t.id)!.division_id)?.keep_teams, players: teamReturners(s, t.id) })),
     registered: players.filter((p) => p.status === 'Registered'),
-    expected: players.filter((p) => p.status === 'Expected' || p.status === 'Need to contact'),
+    expected: players.filter((p) => p.status === 'Anticipated' || p.status === 'Need to contact'),
     waitlist: players.filter((p) => p.status === 'Waitlist'),
   }
 }
@@ -123,7 +123,7 @@ export function registrationMail(enrollmentId: string) {
   ]
   const counts = db.prepare(`SELECT
       SUM(CASE WHEN status = 'Registered' THEN 1 ELSE 0 END) reg,
-      SUM(CASE WHEN status IN ('Expected','Need to contact') THEN 1 ELSE 0 END) exp
+      SUM(CASE WHEN status IN ('Anticipated','Need to contact') THEN 1 ELSE 0 END) exp
     FROM placements WHERE season_id = ? AND eff_division_id IN (${group.map(() => '?').join(',')})`).get(e.season_id, ...group.map((x) => x.id)) as { reg: number | null; exp: number | null }
   const where = group.map((x) => x.name).join(' + ')
   const subject = `${waiting ? 'Waitlist' : 'New registration'}: ${e.name} — ${d.name}`
@@ -241,7 +241,7 @@ export function coachCandidates(seasonId: string, email: string, teamId: string,
   }).filter((c, i) => i < 12 || /ask the league/.test(c.blocked))
 }
 
-/** Slot a returner onto the coach's team; they hold a seat as Expected until they register. */
+/** Slot a returner onto the coach's team; they hold a seat as Anticipated until they register. */
 export function coachSlot(seasonId: string, email: string, teamId: string, kidId: string) {
   const c = coachCandidates(seasonId, email, teamId, kid(kidId)?.name ?? '').find((x) => x.kidId === kidId)
   if (!c) throw new UserError('Only players from last season can be added')
@@ -250,9 +250,9 @@ export function coachSlot(seasonId: string, email: string, teamId: string, kidId
   const actor = `coach:${normEmail(email)}`
   const cur = db.prepare('SELECT * FROM enrollments WHERE season_id = ? AND kid_id = ?').get(s.id, kidId) as { id: string; status: string } | undefined
   if (cur) {
-    updateEnrollment(cur.id, { teamId: t.id, returner: true, ...(['Not returning', 'Withdrawn'].includes(cur.status) ? { status: 'Expected' as const } : {}) }, actor)
+    updateEnrollment(cur.id, { teamId: t.id, returner: true, ...(['Not returning', 'Withdrawn'].includes(cur.status) ? { status: 'Anticipated' as const } : {}) }, actor)
   } else {
-    enroll(s.id, kidId, { divisionId: t.division_id, teamId: t.id, returner: true, status: 'Expected', prior: c.last ? `${c.last} (${c.lastYear})` : '' }, actor)
+    enroll(s.id, kidId, { divisionId: t.division_id, teamId: t.id, returner: true, status: 'Anticipated', prior: c.last ? `${c.last} (${c.lastYear})` : '' }, actor)
   }
   audit(actor, 'coach_slotted', s.id, kidId, { team: t.name })
 }

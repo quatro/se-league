@@ -68,11 +68,11 @@ test('protection: at or under the line, new players wait and returners still reg
 })
 
 test('interest check: one click per kid moves the seat math', async () => {
-  const id = O.createOutreach({ seasonId: '2027', campaignId: cid, subject: O.INTEREST_SUBJECT, body: O.INTEREST_BODY, divisionIds: [], statuses: ['Expected', 'Need to contact'], kind: 'interest' }, A)
+  const id = O.createOutreach({ seasonId: '2027', campaignId: cid, subject: O.INTEREST_SUBJECT, body: O.INTEREST_BODY, divisionIds: [], statuses: ['Anticipated', 'Need to contact'], kind: 'interest' }, A)
   const m = db.prepare('SELECT * FROM outreach_messages WHERE outreach_id = ?').get(id) as { token: string; kid_ids: string; email: string }
   assert.equal((JSON.parse(m.kid_ids) as string[]).length, 5, 'one message to the parent, all five kids')
   // The email has three answer links per kid.
-  const mail = O.compose(O.INTEREST_SUBJECT, O.INTEREST_BODY, { email: m.email, name: 'Pat Parent', kids: [{ id: 'k1', name: 'Bo Kid', division: 'Rookie', team: null, status: 'Expected' }] }, 'x', 2027, m.token)
+  const mail = O.compose(O.INTEREST_SUBJECT, O.INTEREST_BODY, { email: m.email, name: 'Pat Parent', kids: [{ id: 'k1', name: 'Bo Kid', division: 'Rookie', team: null, status: 'Anticipated' }] }, 'x', 2027, m.token)
   assert.equal(mail.subject, 'Is Bo playing in 2027?')
   for (const a of ['yes', 'no', 'unsure']) assert.match(mail.text, new RegExp(`/interest/${m.token}\\?kid=k1&a=${a}`))
   assert.equal((mail.html.match(/<a href=/g) ?? []).length, 3)
@@ -85,16 +85,16 @@ test('interest check: one click per kid moves the seat math', async () => {
   O.answerInterest(m.token, [{ kidId: bo, intent: 'no' }, { kidId: cy, intent: 'unsure' }, { kidId: di, intent: 'yes' }])
   assert.equal(enr('Bo Kid').status, 'Not returning', 'no → the held seat is freed')
   assert.equal(enr('Cy Kid').status, 'Need to contact')
-  assert.equal(enr('Di Kid').status, 'Expected')
+  assert.equal(enr('Di Kid').status, 'Anticipated')
   assert.equal(enr('Di Kid').intent, 'yes')
   // Stored against this kid and this season, as the family's own word, with when they said it.
   const di27 = db.prepare(`SELECT season_id, intent, intent_by, intent_at FROM enrollments WHERE kid_id = ? AND season_id = '2027'`).get(di) as { season_id: string; intent: string; intent_by: string; intent_at: string }
   assert.deepEqual([di27.season_id, di27.intent, di27.intent_by], ['2027', 'yes', 'family'])
   assert.ok(Date.now() - Date.parse(di27.intent_at) < 60_000)
   assert.equal(C.availability(rookie()).guard!.buffer, before + 1)
-  // Changed their mind: back to Expected.
+  // Changed their mind: back to Anticipated.
   O.answerInterest(m.token, [{ kidId: bo, intent: 'yes' }])
-  assert.equal(enr('Bo Kid').status, 'Expected')
+  assert.equal(enr('Bo Kid').status, 'Anticipated')
   assert.throws(() => O.answerInterest(m.token, [{ kidId: 'someone-else', intent: 'no' }]), /isn’t on this link/)
   const list = O.listOutreach('2027').find((x) => x.id === id)!
   assert.equal(list.kind, 'interest')
@@ -111,10 +111,20 @@ test('interest check: one click per kid moves the seat math', async () => {
   assert.ok(sheet.history.some((h) => h.action === 'interest_answered' && h.by === 'admin@example.com'))
   assert.equal(PN.lastNotes('2027').get(enr('Ed Kid').kid_id)?.by, 'admin@example.com')
   assert.throws(() => PN.playerUpdate(diE, { decision: 'no' }, 'admin@example.com'), /family already answered/)
-  assert.equal(enr('Di Kid').status, 'Expected', 'a refused decision leaves nothing behind')
+  assert.equal(enr('Di Kid').status, 'Anticipated', 'a refused decision leaves nothing behind')
   PN.playerUpdate(diE, { note: 'Confirmed at the fall picnic' }, 'board@example.com')
   assert.equal(PN.playerSheet(diE).history[0].by, 'board@example.com')
   assert.throws(() => PN.playerUpdate(diE, {}, 'x'), /decision or write a note/)
+
+  // Marked Not returning by hand (no answer on file), then the league hears "yes": back in, not left crossed out.
+  L.updateEnrollment(edE, { status: 'Not returning' }, A)
+  db.prepare(`UPDATE enrollments SET intent = '', intent_by = '' WHERE id = ?`).run(edE)
+  assert.equal(PN.playerUpdate(edE, { decision: 'yes', note: 'misunderstanding - he is coming back' }, 'admin@example.com', 'draft:majors').status, 'Anticipated')
+  // An admin-locked status keeps only the answer.
+  L.updateEnrollment(edE, { status: 'Not returning', locked: true }, A)
+  PN.playerUpdate(edE, { decision: 'yes' }, 'admin@example.com')
+  assert.equal(enr('Ed Kid').status, 'Not returning')
+  db.prepare('UPDATE enrollments SET status_locked = 0, status = ? WHERE id = ?').run('Anticipated', edE)
 
   // Outreach to one player's parents: just that kid, any status but Registered.
   const one = O.audience('2027', { kidIds: [enr('Ed Kid').kid_id] })

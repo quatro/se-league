@@ -10,7 +10,7 @@ import { uid } from './text.js'
 // The new season starts as a copy of the old one's setup: the same divisions
 // (team counts, roster sizes, ages, SportsEngine words), the same teams in the
 // same draft order, and the same draft rooms. Then every kid who played gets
-// an "Expected" spot in the new season:
+// an "Anticipated" spot in the new season:
 //
 //   - still young enough for a keep-teams division (Majors, Minors, Rookie, T-Ball):
 //     back on the same team as a returner. Minors returners and rising 9s are assumed to
@@ -32,7 +32,7 @@ export interface RolloverPlan {
   byDivision: Record<string, { returning: number; new: number }>
 }
 
-const PLAYED = ['Registered', 'Expected', 'Need to contact']
+const PLAYED = ['Registered', 'Anticipated', 'Need to contact']
 
 /** Where a kid who played in `cur` goes next season, and whether they're moving up early (a Wee Baller who is still Wee Ball age). */
 export function nextDivision(cur: Division, divs: Division[], age: number | null, onTeam: boolean): { target: Division | undefined; stays: boolean; early: boolean } {
@@ -117,7 +117,7 @@ export function rollover(fromId: string, actor: string): RolloverPlan {
   return summary
 }
 
-/** Give each planned kid an Expected spot next season, matching divisions by key and teams by name. Kids already there are left alone. */
+/** Give each planned kid an Anticipated spot next season, matching divisions by key and teams by name. Kids already there are left alone. */
 function carry(from: Season, toId: string, rows: ReturnType<typeof plan>['rows']): number {
   const toDivs = divisions(toId)
   const toTeams = db.prepare('SELECT id, division_id, name FROM teams WHERE season_id = ?').all(toId) as { id: string; division_id: string; name: string }[]
@@ -152,7 +152,7 @@ function carry(from: Season, toId: string, rows: ReturnType<typeof plan>['rows']
     // back on their team (returning_team_id keeps it). A rising 9 is not: they're in the Majors draft only once the family
     // says to consider them.
     const assumeTryout = canTryOut(div) && !!div.group_key
-    ins.run(uid(), toId, r.p.kid_id, div.id, assumeTryout && div.group_key ? null : tid, tid, r.age, r.early ? 'Need to contact' : 'Expected', prior,
+    ins.run(uid(), toId, r.p.kid_id, div.id, assumeTryout && div.group_key ? null : tid, tid, r.age, r.early ? 'Need to contact' : 'Anticipated', prior,
       (div.group_key && !tid) || assumeTryout ? 1 : 0, r.early ? 1 : 0,
       r.early ? `Played ${fromNames.get(r.p.eff_division_id!)} in ${from.year}; no repeat year, so moved up to ${div.name}. Likely to drop out — confirm with the family.` : '')
     n++

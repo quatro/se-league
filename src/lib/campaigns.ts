@@ -6,8 +6,10 @@ import {
 } from './league.js'
 import { addContact } from './contacts.js'
 import { notifyCoaches } from './coaches.js'
-import { balancePaid, createPlan, firstPaymentIn, installmentsFor, payDays, payLink, planFor, saveCard, saveSetupCard, today } from './plans.js'
-import { mailConfigured, sendBatch } from './mailer.js'
+import { balancePaid, createPlan, firstPaymentIn, installmentsFor, payDays, downPayDays, defaultPayDay, downPerPlayer, downSteps, payLink, planFor, saveCard, saveSetupCard, today } from './plans.js'
+import { mailConfigured } from './mailer.js'
+import { orderEmailCounts, sendOrderEmail } from './maillog.js'
+import { confirmLater } from './receipts.js'
 import { chargeSavedCard, createCheckout, createCustomer, createSetupCheckout, getCheckout, liveReady, modeOf, sessionMode, stripeConfigured, stripeKeys, stripeMode, type LineItem } from './stripe.js'
 import { leagueAge, nameKey, normDate, uid } from './text.js'
 import { randomBytes } from 'node:crypto'
@@ -23,8 +25,8 @@ import { randomBytes } from 'node:crypto'
 // switched to "waitlist only") go on a free waitlist, first come first served;
 // an admin later offers a spot with a personal pay link that has a deadline.
 
-export interface Campaign { churn: string; line_card: number; line_message: string; id: string; slug: string; name: string; season_id: string | null; status: 'draft' | 'open' | 'closed'; opens_at: string | null; closes_at: string | null; intro: string; confirmation: string; created_at: string
-  plan_installments: number; plan_final_date: string | null; plan_min_cents: number; kind: CampaignKind
+export interface Campaign { churn: string; line_card: number; churn_seats: number; line_message: string; id: string; slug: string; name: string; season_id: string | null; status: 'draft' | 'open' | 'closed'; opens_at: string | null; closes_at: string | null; intro: string; confirmation: string; created_at: string
+  plan_installments: number; plan_final_date: string | null; plan_min_cents: number; plan_down_cents: number; plan_down_steps: string; kind: CampaignKind
   /** Unused since 2026-11-19: one opening date for everyone (returners' seats are protected instead). */ returners_open_at: string | null; early_auto: number }
 export type CampaignKind = 'spring' | 'standard'
 export interface Offering { id: string; campaign_id: string; division_id: string | null; name: string; description: string; min_age: number | null; max_age: number | null; capacity: number | null; waitlist: number; sort: number; active: number; reg_mode: RegMode; when_full: WhenFull; protect_at: number | null }
@@ -67,7 +69,7 @@ export function ageSeason(c: Campaign): Season {
  * count. No limit = never full. "Waitlist only" makes it full outright.
  */
 export type Phase = 'open' | 'protected' | 'full' | 'waitlist'
-export interface Guard { capacity: number; registered: number; outstanding: number; waitlist: number; buffer: number; protectAt: number | null }
+export interface Guard { capacity: number; registered: number; outstanding: number; waitlist: number; buffer: number; protectAt: number | null; anticipated: number }
 export function availability(o: Offering): { open: number | null; full: boolean; taken: number; phase: Phase; guard: Guard | null } {
   const taken = (db.prepare(`SELECT COUNT(*) n FROM order_players WHERE offering_id = ? AND held_seat = 0 AND status IN ('registered','waitlisted','offered')`).get(o.id) as { n: number }).n
   const capFull = o.capacity != null && taken >= o.capacity
@@ -91,7 +93,9 @@ function guardOf(o: Offering): Guard | null {
   const st = seasonState(d.season_id, false)
   const seats = d.group_key ? st.groups.find((g) => g.key === d.group_key)?.seats : st.divisions.find((x) => x.id === o.division_id)?.seats
   if (!seats || !seats.capacity) return null
-  return { capacity: seats.capacity, registered: seats.registered, outstanding: seats.held, waitlist: seats.waitlist, buffer: seats.open - seats.waitlist, protectAt: o.protect_at }
+  // Day-one seats: the returners we anticipate won't return count as open now, so new families get in right away.
+  const anticipated = c.churn_seats ? churnCounts(c, seatDivisions(o)).reduce((a, x) => a + x.expectedOut, 0) : 0
+  return { capacity: seats.capacity, registered: seats.registered, outstanding: seats.held, waitlist: seats.waitlist, buffer: seats.open - seats.waitlist + anticipated, protectAt: o.protect_at, anticipated }
 }
 /** Full and not keeping a waitlist: new players can't register for it at all. (Protection always waitlists — spots may still open.) */
 export const shutFor = (o: Offering, a: { phase: Phase }) => a.phase === 'full' && o.when_full === 'close'
@@ -119,7 +123,7 @@ function churnCounts(c: Campaign, divisionIds: string[]): ChurnCount[] {
     if (!d) return { divisionId: id, up: 0, stay: 0, sure: 0, expectedOut: 0 }
     // Staying = last season in this division, or in its group (a Minors kid in Major/Minor again).
     const home = new Set(ds.filter((x) => x.id === id || (d.group_key && x.group_key === d.group_key)).map((x) => x.name))
-    const es = db.prepare(`SELECT prior, intent FROM enrollments WHERE season_id = ? AND division_id = ? AND status IN ('Expected','Need to contact')`).all(c.season_id!, id) as { prior: string; intent: string }[]
+    const es = db.prepare(`SELECT prior, intent FROM enrollments WHERE season_id = ? AND division_id = ? AND status IN ('Anticipated','Need to contact')`).all(c.season_id!, id) as { prior: string; intent: string }[]
     let up = 0, stay = 0, sure = 0
     for (const e of es) { if (e.intent === 'yes') sure++; else if (!e.prior || home.has(priorDivision(e.prior))) stay++; else up++ }
     const rate = r.div?.[id] ?? r
@@ -206,7 +210,11 @@ export function publicCampaign(slugStr: string, preview = false) {
     questions: questions(c.id).filter((q) => q.active).map((q) => ({ id: q.id, scope: q.scope, label: q.label, help: q.help, type: q.type, options: J<string[]>(q.options, []), required: !!q.required, offering_ids: J<string[]>(q.offering_ids, []), new_only: !!q.new_only })),
     stripe: stripeConfigured() ? stripeMode() : null,
     // Interest-free installments the family can choose at checkout (the form shows the schedule; checkout re-checks it).
-    plan: c.plan_installments >= 2 && c.plan_final_date ? { installments: c.plan_installments, finalDate: c.plan_final_date, minCents: c.plan_min_cents, today: today(), payDays: payDays(c.plan_installments, c.plan_final_date) } : null,
+    plan: c.plan_installments >= 2 && c.plan_final_date ? {
+      installments: c.plan_installments, finalDate: c.plan_final_date, minCents: c.plan_min_cents, today: today(),
+      // Down-payment plans: pay at least downCents today, then monthly to the final date (the form shows the schedule for the day they pick).
+      ...(c.plan_down_cents ? { downCents: downPerPlayer(c), downNext: downSteps(c).find((s) => s.from > today()) ?? null, payDays: downPayDays(c.plan_final_date), payDay: defaultPayDay(c.plan_final_date) } : { payDays: payDays(c.plan_installments, c.plan_final_date) }),
+    } : null,
   }
 }
 
@@ -396,7 +404,7 @@ function suggestedOffering(c: Campaign, kidId: string): string | null {
 
 // ---------- admin: building a campaign ----------
 export interface CampaignInput { name: string; slug?: string; season_id?: string | null; status?: Campaign['status']; opens_at?: string | null; closes_at?: string | null; intro?: string; confirmation?: string
-  plan_installments?: number; plan_final_date?: string | null; plan_min_cents?: number; kind?: CampaignKind; churn?: ChurnRates; line_card?: boolean; line_message?: string }
+  plan_installments?: number; plan_final_date?: string | null; plan_min_cents?: number; plan_down_cents?: number; plan_down_steps?: { from: string; cents: number }[]; kind?: CampaignKind; churn?: ChurnRates; line_card?: boolean; churn_seats?: boolean; line_message?: string }
 export function saveCampaign(id: string | null, p: CampaignInput, actor: string): Campaign {
   const name = p.name.trim()
   if (!name) throw new UserError('Give the registration a name')
@@ -418,8 +426,17 @@ export function saveCampaign(id: string | null, p: CampaignInput, actor: string)
       db.prepare('UPDATE campaigns SET churn = ? WHERE id = ?').run(JSON.stringify({ up: p.churn.up, stay: p.churn.stay, div: p.churn.div ?? {} }), id)
     }
     if (p.line_card !== undefined) db.prepare('UPDATE campaigns SET line_card = ? WHERE id = ?').run(p.line_card ? 1 : 0, id)
+    if (p.churn_seats !== undefined) db.prepare('UPDATE campaigns SET churn_seats = ? WHERE id = ?').run(p.churn_seats ? 1 : 0, id)
     // The default wording counts as no custom message, so a later change to the default still reaches families.
     if (p.line_message !== undefined) db.prepare('UPDATE campaigns SET line_message = ? WHERE id = ?').run(p.line_message.trim() === DEFAULT_LINE_MESSAGE ? '' : p.line_message.trim(), id)
+    if (p.plan_down_cents !== undefined) {
+      if (p.plan_down_cents < 0 || p.plan_down_cents > 1_000_000) throw new UserError('The amount due at checkout should be between $0 and $10,000')
+      db.prepare('UPDATE campaigns SET plan_down_cents = ? WHERE id = ?').run(Math.round(p.plan_down_cents), id)
+    }
+    if (p.plan_down_steps !== undefined) {
+      for (const s of p.plan_down_steps) if (!/^\d{4}-\d{2}-\d{2}$/.test(s.from) || !(s.cents > 0)) throw new UserError('Each step needs a date and an amount')
+      db.prepare('UPDATE campaigns SET plan_down_steps = ? WHERE id = ?').run(p.plan_down_steps.length ? JSON.stringify(p.plan_down_steps) : '', id)
+    }
     if (p.plan_installments !== undefined || p.plan_final_date !== undefined || p.plan_min_cents !== undefined) {
       const n = p.plan_installments ?? c.plan_installments, fin = p.plan_final_date !== undefined ? p.plan_final_date : c.plan_final_date
       if (n && (n < 2 || n > 12)) throw new UserError('A payment plan has 2 to 12 payments')
@@ -536,6 +553,8 @@ export interface CheckoutInput {
   players: { firstName: string; lastName: string; birthdate: string; gender?: string; offeringId: string; items: Record<string, number>; answers: Record<string, unknown>; returning?: string; tryout?: boolean }[]
   /** Pay in installments (when the campaign offers a plan). */ plan?: boolean
   /** The day of the month for payments 2 onward. */ payDay?: number
+  /** Down-payment plans: what the family chose to pay today (at least the league's minimum). */ downCents?: number
+  /** Down-payment plans: 'thirds' (3 payments, the suggestion) or 'down' (just the minimum today). */ planKind?: 'thirds' | 'down'
 }
 /** Where a player's tryout answer is kept among their answers (not a campaign question; built in for Minors returners). */
 export const TRYOUT_ANSWER = '_tryout'
@@ -652,8 +671,14 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
   const earlyTotal = out.filter((p) => p.early).reduce((a, p) => a + cost(p), 0)
   let plan: Quote['plan'] = null
   if (inp.plan && total > 0) {
-    if (inp.payDay && !payDays(c.plan_installments, c.plan_final_date).includes(inp.payDay)) throw new UserError('That payment day doesn’t fit this plan — please pick an earlier day of the month')
-    plan = planFor(c, total, today(), inp.payDay)
+    const days = c.plan_down_cents ? downPayDays(c.plan_final_date) : payDays(c.plan_installments, c.plan_final_date)
+    if (inp.payDay && !days.includes(inp.payDay)) throw new UserError('That payment day doesn’t fit this plan — please pick an earlier day of the month')
+    // Down-payment plans: at least plan_down_cents per player being charged today (3 kids × $50 = $150).
+    const minDown = downPerPlayer(c) * out.filter((p) => !p.waitlisted && cost(p) > 0).length
+    if (c.plan_down_cents && inp.downCents != null && inp.downCents < minDown) throw new UserError(`The payment plan needs at least ${'$' + (minDown / 100).toFixed(minDown % 100 ? 2 : 0)} today`)
+    if (c.plan_down_cents && inp.downCents != null && inp.downCents >= total) throw new UserError('That pays the whole amount — choose “Pay in full” instead')
+    // Down-payment campaigns offer two plans: the suggested 3 payments (a third today), or just the per-player minimum today.
+    plan = planFor(c, total, today(), inp.payDay, c.plan_down_cents ? Math.max(minDown, inp.downCents ?? 0) : undefined, inp.planKind ?? 'thirds')
     if (!plan) throw new UserError('A payment plan isn’t available for this registration — please pay in full, or contact the league')
   }
   return { campaign: c, season: s, guardian: g, answers: familyAnswers, players: out, total, earlyTotal, plan }
@@ -751,7 +776,7 @@ function place(o: Order, p: OrderPlayer, c: Campaign, status: 'Registered' | 'Wa
   if (c.season_id && off.division_id) {
     const e = db.prepare('SELECT * FROM enrollments WHERE season_id = ? AND kid_id = ?').get(c.season_id, k.id) as { id: string; status: string; division_id: string | null } | undefined
     if (e) {
-      // Usually an expected returner. A real registration wins over Expected / Need to contact / Waitlist.
+      // Usually an expected returner. A real registration wins over Anticipated / Need to contact / Waitlist.
       if (status === 'Registered' || e.status !== 'Registered')
         db.prepare(`UPDATE enrollments SET status = ?, se_program = ?, registered_at = CASE WHEN ? = 'Registered' THEN ? ELSE registered_at END, division_id = COALESCE(division_id, ?), updated_at = datetime('now') WHERE id = ?`)
           .run(status, off.name, status, new Date().toISOString(), off.division_id, e.id)
@@ -807,6 +832,7 @@ export function fulfill(orderId: string, paymentId: string | null) {
   })()
   if (res.seasonId) refreshPools(res.seasonId)
   changed()
+  if (res.did) confirmLater(orderId)
   return res
 }
 
@@ -822,10 +848,11 @@ function fulfillOffer(orderPlayerId: string, paymentId: string | null) {
     db.prepare('UPDATE order_lines SET charged = 1 WHERE order_player_id = ?').run(p.id)
     db.prepare(`UPDATE orders SET status = 'paid', total_cents = total_cents + ?, paid_at = COALESCE(paid_at, ?), admin_notes = TRIM(admin_notes || ' ' || ?) WHERE id = ?`)
       .run(amt, new Date().toISOString(), `Waitlist spot paid for ${p.first_name}${paymentId ? ` (${paymentId})` : ''}.`, o.id)
-    return c.season_id
+    return { seasonId: c.season_id, orderId: o.id }
   })()
-  if (res) refreshPools(res)
+  if (res?.seasonId) refreshPools(res.seasonId)
   changed()
+  if (res) confirmLater(res.orderId)
 }
 
 export const OFFER_HOURS = [24, 48, 72, 168] as const
@@ -874,7 +901,7 @@ export async function offerSpot(orderPlayerId: string, hours: number, baseUrl: s
   const url = offerLink(c, token, baseUrl)
   let emailed: string | null = null, emailError = ''
   if (mailConfigured() && g.email) {
-    const [r] = await sendBatch([offerEmail(c, p, g, url, total, expiresAt)])
+    const r = await sendOrderEmail(o.id, 'offer', actor, offerEmail(c, p, g, url, total, expiresAt))
     if (r?.ok) emailed = g.email
     else emailError = r?.error ?? 'Email failed'
   }
@@ -982,7 +1009,7 @@ export async function acceptFromLine(orderPlayerId: string, actor: string): Prom
         changed()
         const url = offerLink(c, token, config.baseUrl)
         let emailed = false
-        if (mailConfigured() && g.email) emailed = !!(await sendBatch([declineEmail(c, p, g, url, amt, expires, error)]).catch(() => []))[0]?.ok
+        if (mailConfigured() && g.email) emailed = (await sendOrderEmail(o.id, 'declined', actor, declineEmail(c, p, g, url, amt, expires, error))).ok
         return { result: 'declined', url, message: `${who}: card didn’t go through (${error}) — ${emailed ? 'family emailed a pay link' : 'send the family the pay link'}, good for ${DECLINE_HOURS / 24} days` }
       }
     }
@@ -997,6 +1024,7 @@ export async function acceptFromLine(orderPlayerId: string, actor: string): Prom
     })()
     if (sid) refreshPools(sid)
     changed()
+    confirmLater(o.id)
     return { result: 'registered', message: `${who} registered${amt ? ` — ${money(amt)} charged` : ''}` }
   } finally { accepting.delete(orderPlayerId) }
 }
@@ -1125,6 +1153,7 @@ export function adminCampaign(id: string) {
     forecast: forecast(o, availability(o).guard),
   })).filter((w) => w.players.length || w.forecast)
   const pos = new Map(waitlist.flatMap((w) => w.players.map((p) => [p.id, p.pos] as const)))
+  const ecount = orderEmailCounts(id)
   return {
     roster: roster(c, os, ps, lines, offs, pos),
     churn: churnTable(c), defaultLineMessage: DEFAULT_LINE_MESSAGE,
@@ -1144,7 +1173,7 @@ export function adminCampaign(id: string) {
       unsynced: os.filter((o) => o.status === 'paid' && !o.se_synced_at).length,
     },
     orders: os.map((o) => ({
-      ...o, guardian: J(o.guardian, {}), answers: J(o.answers, {}),
+      ...o, guardian: J(o.guardian, {}), answers: J(o.answers, {}), emails: { sent: ecount.get(o.id)?.n ?? 0, confirmed: !!ecount.get(o.id)?.conf },
       players: ps.filter((p) => p.order_id === o.id).map((p) => ({ ...p, offer_token: undefined, wait_pos: pos.get(p.id) ?? null, answers: J(p.answers, {}), program: offs.find((x) => x.id === p.offering_id)?.name, lines: lines.filter((l) => l.order_player_id === p.id) })),
     })),
   }
@@ -1196,7 +1225,7 @@ function roster(c: Campaign, os: Order[], ps: OrderPlayer[], lines: Line[], offs
     for (const o of offs) if (o.division_id) divs.set(o.division_id, o.id)
     if (divs.size) {
       const rows = db.prepare(`SELECT e.kid_id, k.name, d.name division, e.division_id, e.prior, e.status, e.intent FROM enrollments e JOIN kids k ON k.id = e.kid_id JOIN divisions d ON d.id = e.division_id
-        WHERE e.season_id = ? AND e.status IN ('Expected','Need to contact') AND e.division_id IN (${[...divs.keys()].map(() => '?').join(',')}) ORDER BY d.sort, k.name`)
+        WHERE e.season_id = ? AND e.status IN ('Anticipated','Need to contact') AND e.division_id IN (${[...divs.keys()].map(() => '?').join(',')}) ORDER BY d.sort, k.name`)
         .all(c.season_id, ...divs.keys()) as { kid_id: string; name: string; division: string; division_id: string; prior: string; status: string; intent: string }[]
       const signed = new Set(ps.filter((p) => p.kid_id && p.status !== 'cancelled').map((p) => p.kid_id))
       const ct = db.prepare('SELECT name, email, phone FROM contacts WHERE kid_id = ? ORDER BY created_at LIMIT 1')

@@ -2,6 +2,8 @@ import express, { Router } from 'express'
 import { timingSafeEqual } from 'node:crypto'
 import { config } from '../config.js'
 import { processRegistration, storeRegistration, verifySignature } from '../lib/sportsengine.js'
+import { forwardReply } from '../lib/outreach.js'
+import { inbound, statusUpdate, validTwilioSignature } from '../lib/sms.js'
 
 export const webhookRouter = Router()
 
@@ -38,4 +40,23 @@ webhookRouter.post('/webhooks/sportsengine/:token', express.raw({ type: '*/*', l
     }
   })
   res.json({ received: results.length, results: results.map(({ id, outcome }: { id: number; outcome?: string }) => ({ id, outcome })) })
+})
+
+// Twilio: a parent's text to the league number, and delivery reports for texts we sent.
+// Set the number's (or Messaging Service's) incoming-message webhook to {BASE_URL}/webhooks/twilio/sms.
+const twilioForm = express.urlencoded({ extended: false, limit: '100kb' })
+const fromTwilio = (req: express.Request) => validTwilioSignature(`${config.baseUrl}${req.originalUrl}`, req.body as Record<string, string>, req.get('x-twilio-signature'))
+webhookRouter.post('/webhooks/twilio/sms', twilioForm, (req, res) => {
+  if (!fromTwilio(req)) return res.status(403).end()
+  const b = req.body as Record<string, string>
+  const r = inbound(b.From ?? '', String(b.Body ?? '').slice(0, 2000), b.MessageSid ?? null)
+  if (r.kind === 'reply') void forwardReply(r.logId)
+  // No auto-reply here: Twilio answers STOP/START itself.
+  res.type('text/xml').send('<?xml version="1.0" encoding="UTF-8"?><Response></Response>')
+})
+webhookRouter.post('/webhooks/twilio/status', twilioForm, (req, res) => {
+  if (!fromTwilio(req)) return res.status(403).end()
+  const b = req.body as Record<string, string>
+  if (b.MessageSid && b.MessageStatus) statusUpdate(b.MessageSid, b.MessageStatus, b.ErrorCode)
+  res.status(204).end()
 })

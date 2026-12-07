@@ -1,7 +1,7 @@
-// Returners start Expected; anyone Registered, Expected or Need to contact holds a seat.
-export const STATUSES = ['Registered', 'Expected', 'Need to contact', 'Waitlist', 'Not returning', 'Withdrawn'] as const
+// Returners start Anticipated; anyone Registered, Anticipated or Need to contact holds a seat.
+export const STATUSES = ['Registered', 'Anticipated', 'Need to contact', 'Waitlist', 'Not returning', 'Withdrawn'] as const
 export type Status = (typeof STATUSES)[number]
-export const HOLDS_SEAT: readonly Status[] = ['Registered', 'Expected', 'Need to contact']
+export const HOLDS_SEAT: readonly Status[] = ['Registered', 'Anticipated', 'Need to contact']
 
 /** Normalised name used to match SportsEngine registrations to players. */
 export function nameKey(name: string): string {

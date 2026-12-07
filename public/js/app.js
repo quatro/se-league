@@ -4,12 +4,12 @@
    actions back. Draft rooms live on their own page (draft.js). */
 'use strict';
 
-const STATUSES = ['Registered', 'Expected', 'Need to contact', 'Waitlist', 'Not returning', 'Withdrawn'];
+const STATUSES = ['Registered', 'Anticipated', 'Need to contact', 'Waitlist', 'Not returning', 'Withdrawn'];
 const OUT = ['Not returning', 'Withdrawn'];
 const S = { me: null, home: null, sid: null, st: null, regs: null, log: null, tab: 'seats', live: false, sel: new Set(), pendingRender: false };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const dotCls = (s) => ({ Registered: 'Registered', Expected: 'Expected', 'Need to contact': 'Need', Waitlist: 'Waitlist', 'Not returning': 'Not-returning', Withdrawn: 'Withdrawn' }[s] || '');
+const dotCls = (s) => ({ Registered: 'Registered', Anticipated: 'Anticipated', 'Need to contact': 'Need', Waitlist: 'Waitlist', 'Not returning': 'Not-returning', Withdrawn: 'Withdrawn' }[s] || '');
 // isAdmin(): may *see* the admin areas (an admin or the Board of Directors). canEdit(): may change things (admins only).
 const isAdmin = () => !!S.me?.admin || !!S.me?.board;
 const canEdit = () => !!S.me?.admin;
@@ -136,7 +136,7 @@ function renderSeatSummary(us) {
   if (complete()) { box.innerHTML = kpi(t.capacity, 'Seats') + kpi(sum((s) => s.registered), 'Played'); return; }
   const ret = sum((s) => s.returnersRegistered), held = sum((s) => s.held), over = us.filter((u) => u.seats.open < 0);
   box.innerHTML = kpi(t.capacity, 'Seats', `${plural(us.length, 'division')}`)
-    + kpi(t.registered + held, 'Expected to play', 'if every returner comes back')
+    + kpi(t.registered + held, 'Anticipated to play', 'if every returner comes back')
     + kpi(t.registered, 'Registered', `${ret} of ${ret + held} returners · ${ret + held ? Math.round(100 * ret / (ret + held)) : 0}%`)
     + kpi(t.open, 'Seats open', over.length ? `<span class="bad-text">${plural(over.length, 'division')} over</span>` : 'for new families', over.length ? 'bad' : '')
     + (st.unplaced && isAdmin() ? kpi(st.unplaced, 'Not in a division', 'need a home', 'warn') : '');
@@ -183,7 +183,7 @@ function renderDivRows(us) {
       <dl class="snums">
         <div><dt>Seats</dt><dd>${s.capacity}</dd></div>
         ${done ? '' : `<div title="${s.returnersRegistered} returners · ${s.newRegistered} new"><dt>Registered</dt><dd>${s.registered}</dd></div>
-        <div title="Seats held for returners who haven't registered yet"><dt>Expected</dt><dd>${s.held}</dd></div>`}
+        <div title="Seats held for returners who haven't registered yet"><dt>Anticipated</dt><dd>${s.held}</dd></div>`}
       </dl>
       <div class="sopen"><b>${open[0]}</b><span>${open[1]}</span></div>
     </article>`;
@@ -314,6 +314,11 @@ function openDialog(html, bind) {
 }
 async function showKid(kidId) {
   const h = await act('GET', `/api/admin/kids/${encodeURIComponent(kidId)}`); if (!h) return;
+  // While a player is open, the address is theirs (/kids/:id) so it can be shared; closing goes back to the page.
+  if (S.booted) {
+    history.replaceState(null, '', `/kids/${encodeURIComponent(kidId)}${location.search}`);
+    setTimeout(() => $('dlg').addEventListener('close', () => { if (/^\/kids\//.test(location.pathname)) history.replaceState(null, '', routeUrl()); }, { once: true }));
+  }
   const k = h.kid;
   openDialog(`<form class="dlg" id="kf"><h2>${esc(k.name)}</h2>
     <div class="row"><label for="kfName">Name</label><input type="text" id="kfName" value="${esc(k.name)}" style="flex:1"></div>
@@ -349,7 +354,7 @@ function addKidForm() {
     <div id="afMatches" class="note"></div>
     <div class="row"><label for="afDob">Birthdate</label><input type="date" id="afDob" style="width:auto"></div>
     <div class="row"><label for="afDiv">Division</label><select id="afDiv" style="width:auto">${divOpts('')}</select></div>
-    <div class="row"><label for="afRet">Returner?</label><select id="afRet" style="width:auto"><option value="0">New — Registered</option><option value="1">Returner — holds a seat as Expected</option></select></div>
+    <div class="row"><label for="afRet">Returner?</label><select id="afRet" style="width:auto"><option value="0">New — Registered</option><option value="1">Returner — holds a seat as Anticipated</option></select></div>
     <p class="err-text" id="afErr"></p>
     <div class="row"><button class="btn primary" type="submit">Add</button><span class="spacer"></span><button class="btn" data-close>Cancel</button></div></form>`, (d) => {
     let kidId = null, timer;
@@ -366,7 +371,7 @@ function addKidForm() {
     d.querySelector('#af').onsubmit = async (e) => {
       e.preventDefault();
       const ret = d.querySelector('#afRet').value === '1';
-      const body = { ...(kidId ? { kidId } : { name: name.value, birthdate: d.querySelector('#afDob').value || null }), divisionId: d.querySelector('#afDiv').value || null, returner: ret, status: ret ? 'Expected' : 'Registered' };
+      const body = { ...(kidId ? { kidId } : { name: name.value, birthdate: d.querySelector('#afDob').value || null }), divisionId: d.querySelector('#afDiv').value || null, returner: ret, status: ret ? 'Anticipated' : 'Registered' };
       try { await call('POST', `/api/admin/seasons/${encodeURIComponent(S.sid)}/kids`, body); toast('Kid added'); d.close(); }
       catch (err) { d.querySelector('#afErr').textContent = err.message; }
     };
@@ -392,8 +397,8 @@ function canTryout(k) {
 S.kSeg = S.kSeg || {};
 const PSEGS = [
   ['reg', (st) => (st.season.status === 'complete' ? 'Played' : 'Registered'), (k) => k.status === 'Registered'],
-  ['yes', () => 'Said they’re coming back', (k) => k.status === 'Expected' && k.intent === 'yes'],
-  ['exp', () => 'Expected — no answer yet', (k) => k.status === 'Expected' && k.intent !== 'yes'],
+  ['yes', () => 'Said they’re coming back', (k) => k.status === 'Anticipated' && k.intent === 'yes'],
+  ['exp', () => 'Anticipated — no answer yet', (k) => k.status === 'Anticipated' && k.intent !== 'yes'],
   ['call', () => 'Need a call', (k) => k.status === 'Need to contact'],
   ['wait', () => 'Waitlist', (k) => k.status === 'Waitlist'],
   ['out', () => 'Not returning', (k) => OUT.includes(k.status)],
@@ -766,12 +771,14 @@ async function switchSeason(id) {
   S.sid = id; S.sel.clear(); try { localStorage.setItem('league-season', S.sid); } catch { /* private */ }
   await refresh();
   if (S.tab === 'log') loadLog();
+  if (S.tab === 'schedule') loadSchedule();
+  syncUrl();
 }
 async function renderSeasons() {
   const st = S.st, ks = st.kids || [];
   // The selected season's home: its people, its setup, and finishing it.
-  const reg = ks.filter((k) => k.status === 'Registered').length, said = ks.filter((k) => k.status === 'Expected' && k.intent === 'yes').length;
-  const exp = ks.filter((k) => ['Expected', 'Need to contact'].includes(k.status)).length;
+  const reg = ks.filter((k) => k.status === 'Registered').length, said = ks.filter((k) => k.status === 'Anticipated' && k.intent === 'yes').length;
+  const exp = ks.filter((k) => ['Anticipated', 'Need to contact'].includes(k.status)).length;
   const ts = st.teams.filter((t) => st.divisions.some((d) => d.id === t.division_id)), todo = ts.filter(coachTodo).length;
   $('shTitle').textContent = `${st.season.year} season`;
   $('shSub').textContent = st.season.id === st.current ? 'The current season — registration, seats and drafts run on it.' : st.season.status === 'complete' ? 'Finished — kept for history and last-season records.' : 'Not the current season.';
@@ -793,7 +800,7 @@ async function renderSeasons() {
   if (rollPreview?.from !== S.sid) { rollPreview = { from: S.sid, loading: true }; rollPreview = await call('GET', `/api/admin/seasons/${encodeURIComponent(S.sid)}/rollover`).catch(() => null); }
   const p = rollPreview;
   if (!p || p.loading) { $('rollBox').innerHTML = '<p class="note">Loading…</p>'; return; }
-  $('rollBox').innerHTML = `<p>Starting ${p.to} copies ${st.season.year}'s divisions, teams (same names and draft order) and draft rooms, then gives every kid who played an <i>Expected</i> spot:</p>
+  $('rollBox').innerHTML = `<p>Starting ${p.to} copies ${st.season.year}'s divisions, teams (same names and draft order) and draft rooms, then gives every kid who played an <i>Anticipated</i> spot:</p>
     <ul><li><b>${p.returning}</b> back on the same team (Majors, Minors, Rookie)</li><li><b>${p.movingUp}</b> moving to the division their new age fits, into its draft</li><li><b>${p.graduating}</b> aged out — not carried forward</li><li><b>${p.skipped}</b> didn't play (Not returning / Withdrawn) — they come back through registration</li></ul>
     <p class="note">${Object.entries(p.byDivision).map(([k, v]) => `${esc(k)}: ${v.returning} returning, ${v.new} new`).join(' · ') || 'Nobody to carry forward yet.'}</p>
     <p class="note">${st.season.year} is then marked finished and ${p.to} becomes the current season. Enter ${st.season.year}'s team records first if next year's draft order uses them.</p>
@@ -823,6 +830,7 @@ function setPane(k) {
   S.setPane = k;
   document.querySelectorAll('#setNav [data-set]').forEach((b) => b.setAttribute('aria-selected', b.dataset.set === k));
   document.querySelectorAll('#view-settings [data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== k));
+  syncUrl();
 }
 $('setNav').onclick = (e) => { const b = e.target.closest('[data-set]'); if (b) setPane(b.dataset.set); };
 async function loadSettings() {
@@ -924,7 +932,7 @@ function auditDetail(raw) {
   let d; try { d = JSON.parse(raw); } catch { return `<div class="adet"><span>${esc(raw)}</span></div>`; }
   if (d == null || typeof d !== 'object') return `<div class="adet"><span>${esc(String(d))}</span></div>`;
   const lines = [];
-  // A field that changed: status {from, to} → "Status: Expected → Not returning". Unchanged fields aren't news.
+  // A field that changed: status {from, to} → "Status: Anticipated → Not returning". Unchanged fields aren't news.
   const changed = Object.entries(d).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v) && 'from' in v && 'to' in v);
   const flag = (k, x) => (/locked|^tryout$|^returner$/.test(k) && (x === 0 || x === 1) ? (x ? 'On' : 'Off') : val(x));
   for (const [k, v] of changed) if (JSON.stringify(v.from) !== JSON.stringify(v.to)) lines.push([human(k), `${flag(k, v.from)} → ${flag(k, v.to)}`]);
@@ -950,9 +958,57 @@ function renderLog() {
 $('logRefresh').onclick = loadLog;
 $('logTable').onclick = (e) => { const kb = e.target.closest('[data-kid]'); if (kb) showKid(kb.dataset.kid); };
 
+/* ---------- deep links: every admin page has its own address ---------- */
+const TAB_PATH = { seats: 'seats', drafts: 'drafts', coach: 'coach', campaigns: 'registration', finance: 'finance', schedule: 'schedule', outreach: 'outreach',
+  seasons: 'season', divisions: 'season/divisions', kids: 'season/players', users: 'users', settings: 'settings', log: 'activity' };
+const PATH_TAB = Object.fromEntries(Object.entries(TAB_PATH).map(([k, v]) => [v, k]));
+// Registration sections read like their tab labels in the address.
+const SEC_PATH = { waitlist: 'waiting-line', programs: 'divisions', plan: 'payment-plan' };
+const PATH_SEC = Object.fromEntries(Object.entries(SEC_PATH).map(([k, v]) => [v, k]));
+function parseRoute() {
+  const parts = location.pathname.replace(/^\/+|\/+$/g, '').split('/').map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
+  if (parts[0] === 'kids') return { kid: parts[1] };
+  if (parts[0] === 'season') return { tab: PATH_TAB[parts[1] ? `season/${parts[1]}` : 'season'] };
+  const r = { tab: PATH_TAB[parts[0]] };
+  if (r.tab === 'schedule' && parts[1]) r.schedDiv = parts[1];
+  if (r.tab === 'campaigns') { r.campaign = parts[1]; r.section = parts[2] && (PATH_SEC[parts[2]] || parts[2]); }
+  if (r.tab === 'finance' && parts[1]) r.finPane = parts[1];
+  if (r.tab === 'settings' && parts[1]) r.setPane = parts[1];
+  return r;
+}
+function applyRoute(r) {
+  S.deep = r;
+  if (r.section) CS.section = r.section;
+  if (r.finPane && document.querySelector(`#finNav [data-fin="${CSS.escape(r.finPane)}"]`)) finPane(r.finPane);
+  if (r.setPane && document.querySelector(`#setNav [data-set="${CSS.escape(r.setPane)}"]`)) setPane(r.setPane);
+}
+function routeUrl() {
+  let p = TAB_PATH[S.tab] || 'seats';
+  if (S.tab === 'schedule') { if (SCH.div === WEEK) p += '/week'; else { const d = SCH.idx?.divisions.find((x) => x.id === SCH.div); if (d?.key) p += `/${encodeURIComponent(d.key)}`; } }
+  if (S.tab === 'campaigns') { const c = CS.list.find((x) => x.id === CS.id); if (c?.slug) p += `/${encodeURIComponent(c.slug)}/${SEC_PATH[CS.section] || CS.section}`; }
+  if (S.tab === 'finance' && FS.pane && FS.pane !== 'overview') p += `/${FS.pane}`;
+  if (S.tab === 'settings' && S.setPane && S.setPane !== 'general') p += `/${S.setPane}`;
+  return `/${p}${S.sid && S.home?.current && S.sid !== S.home.current ? `?season=${encodeURIComponent(S.sid)}` : ''}`;
+}
+/** Keep the address bar on the page being looked at. A new tab is a new history entry; finer moves replace it. */
+function syncUrl(push) {
+  if (!S.booted || $('dlg').open && /^\/kids\//.test(location.pathname)) return;
+  const u = routeUrl();
+  if (u !== location.pathname + location.search) history[push ? 'pushState' : 'replaceState'](null, '', u);
+}
+window.addEventListener('popstate', async () => {
+  const r = parseRoute();
+  if ($('dlg').open) $('dlg').close();
+  applyRoute(r);
+  const sid = new URLSearchParams(location.search).get('season') || S.home.current;
+  if (sid && sid !== S.sid) await switchSeason(sid);
+  if (r.kid) { if (isAdmin()) showKid(r.kid); return; }
+  setTab(r.tab || 'seats', true);
+});
+
 /* ---------- tabs ---------- */
-const VIEWS = ['seats', 'drafts', 'coach', 'kids', 'campaigns', 'finance', 'outreach', 'settings', 'divisions', 'seasons', 'users', 'log'];
-function setTab(t) {
+const VIEWS = ['seats', 'drafts', 'coach', 'kids', 'campaigns', 'finance', 'schedule', 'outreach', 'settings', 'divisions', 'seasons', 'users', 'log'];
+function setTab(t, fromHistory) {
   // Divisions & teams has no tab of its own: it opens from Seasons, which stays highlighted.
   const UNDER_SEASONS = ['divisions', 'kids'];
   const btn = document.querySelector(`[data-tab="${UNDER_SEASONS.includes(t) ? 'seasons' : t}"]`);
@@ -967,7 +1023,9 @@ function setTab(t) {
   if (t === 'users') US.loaded = false;
   if (t === 'finance') loadFinance(); // finance.js — loads on tab open, and again after each action
   if (t === 'coach') loadCoach(); // coach.js
+  if (t === 'schedule') loadSchedule(); // schedule.js
   render();
+  syncUrl(!fromHistory);
 }
 document.querySelectorAll('#tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 
@@ -977,16 +1035,30 @@ async function refresh() {
   try {
     S.st = await call('GET', `/api/seasons/${encodeURIComponent(S.sid)}/state`);
     render();
+    if (S.tab === 'schedule' && !document.querySelector('#dlg[open]')) loadSchedule(true); // another admin moved something
     if (canEdit() && S.tab !== 'settings') loadRegs(); // keep the Settings badge (SportsEngine deliveries to sort out) current
   } catch (e) { toast(e.message, true); }
 }
 let refreshTimer;
+/* Live updates. The site is served over HTTP/1.1, where a browser allows only 6 connections per site —
+   each open tab's stream holds one, so a handful of tabs leaves every other request waiting ("pending").
+   A tab in the background lets its stream go, and reconnects (with fresh data) when it's looked at again. */
+let stream = null, dropTimer = null, started = false;
 function connect() {
-  const es = new EventSource('/api/stream');
+  if (stream) return;
+  started = true;
+  const es = (stream = new EventSource('/api/stream'));
   es.addEventListener('change', () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 80); });
   es.onopen = () => { S.live = true; refresh(); };
   es.onerror = () => { S.live = false; if (S.st) $('live').innerHTML = '<span class="chip off">Reconnecting</span>'; };
 }
+function disconnect() { if (stream) { stream.close(); stream = null; S.live = false; } }
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(dropTimer);
+  if (document.hidden) dropTimer = setTimeout(disconnect, 30_000); // a quick tab switch keeps it
+  else if (started) connect(); // only once the page has booted and connected the first time
+});
+window.addEventListener('pagehide', disconnect);
 
 (async () => {
   [S.me, S.home] = await Promise.all([call('GET', '/api/me'), call('GET', '/api/home')]);
@@ -998,12 +1070,15 @@ function connect() {
   $('app').hidden = false;
   await refresh();
   if (!S.st) { S.sid = S.home.current; await refresh(); }
-  const m = /^\/kids\/([^/]+)/.exec(location.pathname);
+  const route = parseRoute();
+  applyRoute(route);
   let t = 'seats';
   try { t = localStorage.getItem('league-tab') || 'seats'; } catch { /* private mode */ }
+  if (route.tab) t = route.tab; // a link to a page wins over where this browser was last
   // A coach's email link (/coach) opens straight to their players; so does a coach signing in with nothing saved.
   if (location.pathname === '/coach' || (!isAdmin() && isCoach() && t === 'seats')) t = 'coach';
-  setTab(t);
-  if (m && isAdmin()) showKid(decodeURIComponent(m[1]));
+  S.booted = true;
+  setTab(t, true);
+  if (route.kid && isAdmin()) showKid(route.kid);
   connect();
 })();

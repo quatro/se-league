@@ -44,7 +44,7 @@ test('setup: 2027 returners on teams, and a campaign', () => {
   const maj = L.saveDivision('2027', null, { key: 'majors', name: 'Majors', teams: 1, roster_size: 12, min_age: 10, max_age: 12, keep_teams: true }, A)
   const rook = L.saveDivision('2027', null, { key: 'rookie', name: 'Rookie', teams: 1, roster_size: 12, min_age: 7, max_age: 8, keep_teams: true }, A)
   const reds = L.saveTeam(maj.id, null, { name: 'Reds' }, A), mets = L.saveTeam(rook.id, null, { name: 'Mets' }, A)
-  const add = (name: string, dob: string | null, d: string, t: string, status: L.EnrollInput['status'] = 'Expected') =>
+  const add = (name: string, dob: string | null, d: string, t: string, status: L.EnrollInput['status'] = 'Anticipated') =>
     L.enroll('2027', L.createKid(name, dob).id, { divisionId: d, teamId: t, returner: true, status }, A)
   add('Sam Turner', '2015-06-01', maj.id, reds.id)
   add('Ella Turner', '2019-02-01', rook.id, mets.id)   // Sam's sister: same parents
@@ -141,12 +141,12 @@ test('after Sam registers, a reminder only reaches families with someone still u
 })
 
 test('export: the list with personal links, for sending elsewhere — and a later send skips them', async () => {
-  db.prepare(`UPDATE enrollments SET status = 'Expected' WHERE kid_id = ?`).run(kidId('Sam Turner'))
+  db.prepare(`UPDATE enrollments SET status = 'Anticipated' WHERE kid_id = ?`).run(kidId('Sam Turner'))
   const id = O.createOutreach(input(), A)
   const rows = O.exportOutreach(id)
-  assert.deepEqual(rows[0], ['Email', 'Parent', 'Players', 'Subject', 'Message', 'Personal link', 'Status'])
+  assert.deepEqual(rows[0], ['Email', 'Mobile', 'Parent', 'Players', 'Subject', 'Message', 'Text message', 'Personal link', 'Email status', 'Text status'])
   assert.equal(rows.length, 3)
-  assert.match(rows[1]![5]!, /\?invite=/)
+  assert.match(rows[1]![7]!, /\?invite=/)
   const n = batches.length
   assert.equal((await O.sendOutreach(id, A)).sent, 0)
   assert.equal(batches.length, n)

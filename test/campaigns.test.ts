@@ -356,7 +356,7 @@ test('returning players: matched from last season, confirmed by the family, kept
     F.familyIntent(c, v.token, grace.id, 'no')
     assert.equal((db.prepare(`SELECT status FROM enrollments WHERE season_id = '2027' AND kid_id = ?`).get(grace.id) as { status: string }).status, 'Not returning')
     F.familyIntent(c, v.token, grace.id, 'yes')
-    assert.equal((db.prepare(`SELECT status FROM enrollments WHERE season_id = '2027' AND kid_id = ?`).get(grace.id) as { status: string }).status, 'Expected')
+    assert.equal((db.prepare(`SELECT status FROM enrollments WHERE season_id = '2027' AND kid_id = ?`).get(grace.id) as { status: string }).status, 'Anticipated')
     assert.throws(() => F.familyIntent(c, v.token, sam.id, 'no'), /isn’t on this family/)
     assert.throws(() => F.familyIntent(c, 'not-a-token', grace.id, 'no'), /expired/)
     // At most 3 codes per 15 minutes per email.
@@ -501,7 +501,7 @@ test('coaches record what returners’ families said, and slot in last season’
   assert.throws(() => CO.coachSlot('2027', 'rae@example.com', cubs.id, miss.id), /isn’t one of your teams/)
   CO.coachSlot('2027', lee, cubs.id, miss.id)
   const e = enr('Missed Cub') as L.Enrollment & { intent: string; intent_by: string }
-  assert.deepEqual([e.status, e.returner, e.returning_team_id, e.division_id], ['Expected', 1, cubs.id, minors])
+  assert.deepEqual([e.status, e.returner, e.returning_team_id, e.division_id], ['Anticipated', 1, cubs.id, minors])
   let roster = CO.coachView('2027', lee).rosters.find((t) => t.id === cubs.id)!
   const p = roster.players.find((x) => x.name === 'Missed Cub')!
   assert.deepEqual([p.intent, p.addedByCoach], ['', true])
@@ -510,7 +510,7 @@ test('coaches record what returners’ families said, and slot in last season’
   CO.coachSetIntent('2027', lee, e.id, 'no')
   assert.deepEqual(Object.values(db.prepare('SELECT status, intent, intent_by FROM enrollments WHERE id = ?').get(e.id)!), ['Not returning', 'no', 'coach'])
   CO.coachSetIntent('2027', lee, e.id, 'yes')
-  assert.equal(L.enrollment(e.id)!.status, 'Expected')
+  assert.equal(L.enrollment(e.id)!.status, 'Anticipated')
   assert.throws(() => CO.coachSetIntent('2027', 'rae@example.com', e.id, 'no'), /isn’t one of your teams/)
 
   // The family's own answer (interest check) is stored as theirs, and a coach can't overrule it.

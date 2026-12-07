@@ -30,6 +30,7 @@
         <button role="tab" data-tab="campaigns" aria-selected="false" data-admin hidden>Registration</button>
         <button role="tab" data-tab="finance" aria-selected="false" data-admin hidden>Finance</button>
         <button role="tab" data-tab="outreach" aria-selected="false" data-admin hidden>Outreach</button>
+        <button role="tab" data-tab="schedule" aria-selected="false" data-admin hidden>Schedule</button>
         <button role="tab" data-tab="seasons" aria-selected="false" data-admin hidden>Season</button>
         </span>
         <span class="tabgrp league" aria-label="League (admins)" data-owner hidden>
@@ -223,6 +224,13 @@
     </div>
   </section>
 
+  <!-- SCHEDULE (admin): game days and time slots per division -->
+  <section id="view-schedule" hidden>
+    <div class="orhd"><div><h2>Schedule</h2><p class="sub">Game days and time slots for the season, by division. Teams get matched to slots later.</p></div>
+      <div class="row"><select id="schDiv" aria-label="Division" style="width:auto"></select><button class="btn" id="schSettings" hidden>Games &amp; playoffs</button><a class="btn" id="schCsv" href="#" hidden>Download CSV</a></div></div>
+    <div id="schBody"><p class="note">Loading…</p></div>
+  </section>
+
   <!-- USERS (admin): who may sign in -->
   <section id="view-users" hidden>
     <div class="panel">
@@ -245,6 +253,7 @@
 <script src="/js/outreach.js"></script>
 <script src="/js/users.js"></script>
 <script src="/js/finance.js"></script>
+<script src="/js/schedule.js"></script>
 <script src="/js/coach.js"></script>
 </body>
 </html>

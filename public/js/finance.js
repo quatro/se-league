@@ -228,6 +228,7 @@ function finPane(k) {
   FS.pane = k;
   document.querySelectorAll('#finNav [data-fin]').forEach((b) => b.setAttribute('aria-selected', b.dataset.fin === k));
   document.querySelectorAll('#view-finance [data-finpane]').forEach((p) => (p.hidden = p.dataset.finpane !== k));
+  if (typeof syncUrl === 'function') syncUrl();
 }
 $('finNav').onclick = (e) => { const b = e.target.closest('[data-fin]'); if (b) finPane(b.dataset.fin); };
 finPane(FS.pane);

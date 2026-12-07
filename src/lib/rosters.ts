@@ -85,7 +85,7 @@ export function importRosters(seasonId: string, text: string, actor: string, def
         res.updated++
       } else {
         db.prepare(`INSERT INTO enrollments (id, season_id, kid_id, division_id, team_id, returning_team_id, age, returner, status)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(uid(), seasonId, kid.id, div.id, teamId, teamId, age, played ? 0 : 1, played ? 'Registered' : 'Expected')
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(uid(), seasonId, kid.id, div.id, teamId, teamId, age, played ? 0 : 1, played ? 'Registered' : 'Anticipated')
         res.added++
       }
     }

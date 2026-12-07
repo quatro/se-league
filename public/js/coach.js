@@ -72,7 +72,7 @@ function rosterHtml(t, live) {
       <div><b>${esc(p.name)}</b><div class="sub">${p.age != null ? `Age ${p.age}` : ''}${p.addedByCoach ? ' · added by you' : ''}</div></div>
       <div class="cvstate">${p.registered ? '<span class="okchip">✓ Registered</span>'
         : p.intent ? `<span class="cvconf ${p.intentBy === 'family' ? 'hi' : ''}">${CV_INTENT[p.intent]}<small>${p.intentBy === 'family' ? 'Family answered' : p.intentBy === 'coach' ? 'You heard' : 'League noted'}</small></span>`
-        : '<span class="cvconf none">No answer yet<small>Expected by default</small></span>'}</div>
+        : '<span class="cvconf none">No answer yet<small>Anticipated by default</small></span>'}</div>
       ${live && !p.registered ? `<div class="cvopts" role="group" aria-label="What did ${esc(p.name)}’s family say?">${opt(p, 'yes', 'Coming back')}${opt(p, 'unsure', 'Not sure')}${opt(p, 'no', 'Not returning')}</div>${p.addedByCoach ? '<button class="linkbtn" data-unslot title="Added by mistake? Take them off your team">Remove</button>' : ''}` : ''}
     </li>`;
   return `<section class="cvteam" id="cvTeam-${esc(t.id)}">

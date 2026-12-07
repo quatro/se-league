@@ -11,10 +11,12 @@ import * as D from '../lib/drafts.js'
 import * as L from '../lib/league.js'
 import { contactsFor, deleteContact, importContacts, saveContact } from '../lib/contacts.js'
 import * as O from '../lib/outreach.js'
+import { smsConfigured } from '../lib/sms.js'
 import { importRosters } from '../lib/rosters.js'
 import { previewRollover, rollover } from '../lib/rollover.js'
 import { ignoreRegistration, importRegistrationCsv, placeRegistration, processRegistration, storeRegistration } from '../lib/sportsengine.js'
 import { STATUSES } from '../lib/text.js'
+import * as SC from '../lib/schedule.js'
 import { liveReady, setStripeMode, stripeConfigured, stripeKeys, stripeMode, webhookSecrets } from '../lib/stripe.js'
 
 export const api = Router()
@@ -297,10 +299,12 @@ admin.post('/contacts/import', wrap((req) => importContacts(z.object({ text: z.s
 
 // outreach: emailing returning families to register early
 const outreachBody = z.object({ seasonId: z.string(), campaignId: z.string(), subject: z.string().max(300), body: z.string().max(10_000),
-  divisionIds: z.array(z.string()).max(50).default([]), statuses: z.array(z.enum(STATUSES)).max(10).default([]), kidIds: z.array(z.string()).max(20).optional(), kind: z.enum(['register', 'interest']).default('register') })
+  divisionIds: z.array(z.string()).max(50).default([]), statuses: z.array(z.enum(STATUSES)).max(10).default([]), kidIds: z.array(z.string()).max(20).optional(), kind: z.enum(['register', 'interest']).default('register'),
+  channel: z.enum(['email', 'text', 'both']).default('email'), smsBody: z.string().max(1600).optional() })
 admin.get('/outreach', wrap((req) => ({
-  list: O.listOutreach(String(req.query.season ?? '')), defaults: { subject: O.DEFAULT_SUBJECT, body: O.DEFAULT_BODY },
-  interest: { subject: O.INTEREST_SUBJECT, body: O.INTEREST_BODY },
+  list: O.listOutreach(String(req.query.season ?? '')), defaults: { subject: O.DEFAULT_SUBJECT, body: O.DEFAULT_BODY, sms: O.SMS_REGISTER },
+  interest: { subject: O.INTEREST_SUBJECT, body: O.INTEREST_BODY, sms: O.SMS_INTEREST },
+  sms: smsConfigured(), unread: O.textReplies(String(req.query.season ?? '')).unread,
 })))
 admin.post('/outreach/preview', wrap((req) => O.preview(outreachBody.parse(req.body))))
 admin.post('/outreach/test', wrap((req) => {
@@ -313,22 +317,26 @@ admin.post('/outreach', wrap(async (req) => {
   const id = O.createOutreach(b, actor(req))
   if (b.mode === 'export') return { id }
   const r = await O.sendOutreach(id, actor(req))
-  return { id, ...r, message: r.failed ? `Sent ${r.sent}; ${r.failed} failed — ${r.error}` : `Sent to ${r.sent} ${r.sent === 1 ? 'family' : 'families'}` }
+  return { id, ...r, message: O.sendSummary(r) }
 }))
 admin.post('/outreach/:id/send', wrap(async (req) => {
   const r = await O.sendOutreach(p(req, 'id'), actor(req))
-  return { ...r, message: r.failed ? `Sent ${r.sent}; ${r.failed} failed — ${r.error}` : `Sent ${r.sent}` }
+  return { ...r, message: O.sendSummary(r) }
 }))
 admin.get('/outreach/:id', wrap((req) => O.outreachDetail(p(req, 'id'))))
 // Interest check, player by player, and follow-ups to whoever hasn't answered.
-admin.get('/interest', wrap((req) => ({ ...O.interestTracker(z.string().parse(req.query.season)), reminderBody: O.REMINDER_BODY })))
-const remindBody = z.object({ seasonId: z.string(), days: z.number().int().min(0).max(120), body: z.string().max(10_000) })
-admin.post('/interest/remind/preview', wrap((req) => { const b = remindBody.parse(req.body); return O.reminderPreview(b.seasonId, b.days, b.body) }))
+admin.get('/interest', wrap((req) => ({ ...O.interestTracker(z.string().parse(req.query.season)), reminderBody: O.REMINDER_BODY, reminderSms: O.SMS_REMINDER })))
+const remindBody = z.object({ seasonId: z.string(), days: z.number().int().min(0).max(120), body: z.string().max(10_000), smsBody: z.string().max(1600).optional() })
+admin.post('/interest/remind/preview', wrap((req) => { const b = remindBody.parse(req.body); return O.reminderPreview(b.seasonId, b.days, b.body, b.smsBody) }))
 admin.post('/interest/remind', wrap(async (req) => {
   const b = remindBody.extend({ mode: z.enum(['send', 'export']) }).parse(req.body)
   const r = await O.sendReminders(b.seasonId, b, actor(req))
-  return { ...r, message: b.mode === 'export' ? `Reminder list for ${r.families} parents downloaded — each marked as reminded` : `${r.sent} reminders sent${r.failed ? ` · ${r.failed} failed` : ''}` }
+  return { ...r, message: b.mode === 'export' ? `Reminder list for ${r.families} parents downloaded — each marked as reminded`
+    : 'texted' in r ? [r.sent ? `${r.sent} emailed` : '', r.texted ? `${r.texted} texted` : '', r.failed ? `${r.failed} failed — ${r.error}` : '', r.held ? 'texts wait until 8am (quiet hours) — send again then' : ''].filter(Boolean).join(' · ') || 'Nothing sent' : '' }
 }))
+// Parents' texts back to the league number.
+admin.get('/texts', wrap((req) => O.textReplies(z.string().parse(req.query.season))))
+admin.post('/texts/read', wrap((req) => { O.markRepliesRead(z.object({ ids: z.array(z.number().int()).max(500) }).parse(req.body).ids); return { ok: true } }))
 api.get('/api/admin/outreach/:id/export.csv', requireAdmin, wrap((req, res) => sendCsv(res, 'outreach.csv', O.exportOutreach(p(req, 'id')))))
 admin.patch('/kids/:id', wrap((req) => {
   const b = z.object({ name: z.string().min(1).max(120).optional(), birthdate: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.null()]).optional(),
@@ -428,4 +436,44 @@ admin.get('/audit', wrap((req) => {
   const sid = req.query.season ? String(req.query.season) : null
   return db.prepare(`SELECT a.*, k.name AS kid_name FROM audit a LEFT JOIN kids k ON k.id = a.kid_id
     ${sid ? 'WHERE a.season_id = ? OR a.season_id IS NULL' : ''} ORDER BY a.id DESC LIMIT 400`).all(...(sid ? [sid] : []))
+}))
+
+// ---------- schedule: game days and time slots per division ----------
+const slotKind = z.enum(['league', 'r16', 'qf', 'sf', 'final'])
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const hm = z.string().regex(/^\d{2}:\d{2}$/)
+admin.get('/schedule', wrap((req) => SC.scheduleIndex(String(req.query.season ?? ''))))
+admin.get('/schedule/week', wrap((req) => SC.seasonGames(String(req.query.season ?? ''))))
+admin.post('/schedule', wrap((req) => {
+  const b = z.object({ season: z.string(), division: z.string(), games_per_team: z.number().int().min(1).max(60), playoff_teams: z.number().int().min(0).max(16), resource_id: z.string() }).parse(req.body)
+  return SC.createPlan(b.season, b.division, b, actor(req))
+}))
+admin.post('/schedule/resources', wrap((req) => {
+  const b = z.object({ id: z.string().optional(), name: z.string().max(60), kind: z.enum(['field', 'cage']) }).parse(req.body)
+  SC.saveResource(b, actor(req))
+}))
+admin.get('/schedule/:id', wrap((req) => SC.schedulePlan(p(req, 'id'))))
+admin.get('/schedule/:id/games.csv', wrap((req, res) => sendCsv(res, 'schedule.csv', SC.scheduleCsv(p(req, 'id')))))
+admin.patch('/schedule/:id', wrap((req) => {
+  const b = z.object({ games_per_team: z.number().int().min(1).max(60).optional(), playoff_teams: z.number().int().min(0).max(16).optional(), resource_id: z.string().optional(), notes: z.string().max(4000).optional(), weeknight: z.array(z.tuple([hm, hm])).max(4).optional(), weekend: z.array(z.tuple([hm, hm])).max(10).optional(), sunday: z.array(z.tuple([hm, hm])).max(10).optional() }).parse(req.body)
+  SC.updatePlan(p(req, 'id'), b, actor(req))
+}))
+admin.delete('/schedule/:id', wrap((req) => SC.deletePlan(p(req, 'id'), actor(req))))
+admin.post('/schedule/:id/slots', wrap((req) => {
+  const b = z.object({ id: z.string().optional(), date: ymd, start: hm.optional(), end: hm.optional(), resource_id: z.string().optional(), kind: slotKind.optional(), note: z.string().max(300).optional() }).parse(req.body)
+  return SC.saveSlot(p(req, 'id'), b, actor(req))
+}))
+admin.post('/schedule/:id/fill', wrap((req) => {
+  const b = z.object({ date: ymd, count: z.number().int().min(1).max(8), kind: slotKind.default('league') }).parse(req.body)
+  return SC.fillDay(p(req, 'id'), b.date, b.count, b.kind, actor(req))
+}))
+admin.post('/schedule/:id/swap', wrap((req) => {
+  const b = z.object({ a: z.string(), b: z.string() }).parse(req.body)
+  SC.swapSlots(b.a, b.b, actor(req))
+}))
+admin.delete('/schedule/:id/slots/:slot', wrap((req) => SC.deleteSlot(p(req, 'slot'), actor(req))))
+admin.post('/schedule/:id/day', wrap((req) => {
+  const b = z.object({ date: ymd, kind: z.enum(['off', 'rain', 'note']).nullable(), label: z.string().max(80).default(''), clear: z.boolean().optional() }).parse(req.body)
+  if (b.clear) SC.clearDay(p(req, 'id'), b.date, actor(req))
+  SC.setDay(p(req, 'id'), b.date, b.kind, b.label, actor(req))
 }))

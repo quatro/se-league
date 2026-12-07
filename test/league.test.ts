@@ -82,7 +82,7 @@ test('rollover 2026 → 2027: returners keep teams, others move up by age, too o
   assert.equal(enr('2027', 'Rook Eight').tryout, 0)
   assert.equal(enr('2027', 'Rook Eight').draft_id, null)
   assert.equal(enr('2027', 'Rook Seven').prior, 'Rookie · Cubs (2026)')
-  assert.equal(enr('2027', 'Rook Seven').status, 'Expected')
+  assert.equal(enr('2027', 'Rook Seven').status, 'Anticipated')
 })
 
 test('Wee Ball is a one-year stop: a returner still Wee Ball age moves up to T-Ball, at risk', () => {

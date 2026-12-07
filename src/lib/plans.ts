@@ -3,6 +3,7 @@ import { config } from '../config.js'
 import { db } from '../db.js'
 import { audit, changed, UserError } from './league.js'
 import { mailConfigured, sendBatch, type Mail } from './mailer.js'
+import { recordOrderEmail } from './maillog.js'
 import { chargeSavedCard, createCheckout, getPaymentIntent, getSetupIntent, modeOf, stripeConfigured, type PaymentIntent } from './stripe.js'
 import { uid } from './text.js'
 
@@ -22,7 +23,7 @@ interface PlanOrder {
   id: string; campaign_id: string; status: string; guardian: string; total_cents: number; plan: number; created_at: string; paid_at: string | null
   stripe_customer_id: string | null; stripe_pm_id: string | null; card_label: string; pay_token: string | null; last_reminder_at: string | null; admin_notes: string
 }
-interface PlanCampaign { id: string; slug: string; name: string; plan_installments: number; plan_final_date: string | null; plan_min_cents: number }
+interface PlanCampaign { id: string; slug: string; name: string; plan_installments: number; plan_final_date: string | null; plan_min_cents: number; plan_down_cents?: number; plan_down_steps?: string }
 
 /** Automatic charge attempts before it's left to the family's pay link and the league's follow-up. */
 export const MAX_ATTEMPTS = 3
@@ -70,9 +71,60 @@ export function payDays(n: number, finalDate: string | null, start = today()): n
   return Array.from({ length: 28 }, (_, i) => i + 1).filter((d) => addMonths(start, n - 1, d) <= finalDate)
 }
 
-/** The plan a family could choose for this total, if the campaign offers one. */
-export function planFor(c: PlanCampaign, totalCents: number, start = today(), payDay?: number) {
+/**
+ * Down-payment plan: at least `downCents` today, the rest split evenly over monthly payments on the
+ * family's day of the month, as many as fit by `finalDate` (Opening Day). Signing up earlier means
+ * more, smaller payments. When no monthly date fits, the balance is one payment on `finalDate`;
+ * inside a week of it there's no plan. Odd cents go on the first later payment. `maxLater` caps the count.
+ */
+export function downSchedule(totalCents: number, downCents: number, finalDate: string | null, start = today(), payDay?: number, maxLater = 12): { due: string; cents: number }[] | null {
+  if (!finalDate || downCents <= 0 || totalCents <= downCents || maxLater < 1) return null
+  const day = payDay ?? defaultPayDay(finalDate, start)
+  const dates: string[] = []
+  if (day) for (let k = 1; dates.length < maxLater; k++) { const d = addMonths(start, k, day); if (d > finalDate) break; dates.push(d) }
+  if (!dates.length) { if (daysBetween(start, finalDate) < 7) return null; dates.push(finalDate) }
+  const rest = totalCents - downCents, base = Math.floor(rest / dates.length)
+  return [{ due: start, cents: downCents }, ...dates.map((due, i) => ({ due, cents: base + (i === 0 ? rest - base * dates.length : 0) }))]
+}
+/** Days of the month (1–28) that give at least one monthly payment before the final date. */
+export function downPayDays(finalDate: string | null, start = today()): number[] {
+  if (!finalDate) return []
+  return Array.from({ length: 28 }, (_, i) => i + 1).filter((d) => addMonths(start, 1, d) <= finalDate)
+}
+/** Today's day of the month if it works (so payments land a month apart), else the latest day that does. */
+export function defaultPayDay(finalDate: string | null, start = today()): number | null {
+  const days = downPayDays(finalDate, start), t = Math.min(28, +start.slice(8, 10))
+  return days.includes(t) ? t : days.at(-1) ?? null
+}
+
+/**
+ * The suggested plan: three equal payments, a third today and two more a month apart on the family's day —
+ * or, when two months don't fit before the final date, spaced evenly up to it. Null inside two weeks of it.
+ */
+export function thirdsSchedule(totalCents: number, finalDate: string | null, start = today(), payDay?: number): { due: string; cents: number }[] | null {
+  if (!finalDate || totalCents <= 0) return null
+  const day = payDay ?? defaultPayDay(finalDate, start)
+  const dates = day ? [1, 2].map((k) => addMonths(start, k, day)).filter((d) => d <= finalDate) : []
+  if (dates.length < 2) return planSchedule(totalCents, 3, finalDate, start)
+  const base = Math.floor(totalCents / 3)
+  return [{ due: start, cents: totalCents - 2 * base }, ...dates.map((due) => ({ due, cents: base }))]
+}
+
+export type PlanKind = 'thirds' | 'down'
+export interface DownStep { from: string; cents: number }
+export function downSteps(c: { plan_down_steps?: string }): DownStep[] {
+  try { const v = c.plan_down_steps ? JSON.parse(c.plan_down_steps) : []; return Array.isArray(v) ? v.filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x?.from) && x.cents > 0).sort((a, b) => a.from.localeCompare(b.from)) : [] } catch { return [] }
+}
+/** The per-player minimum at checkout on a date: the base, or the latest step that has started ($50 → $100 from Jan 1). */
+export function downPerPlayer(c: { plan_down_cents?: number; plan_down_steps?: string }, on = today()): number {
+  if (!c.plan_down_cents) return 0
+  return downSteps(c).filter((s) => s.from <= on).at(-1)?.cents ?? c.plan_down_cents
+}
+/** The plan a family could choose for this total, if the campaign offers one. `downCents` = what they'll pay today (down-payment plans: the per-player minimum × players, or more). */
+export function planFor(c: PlanCampaign, totalCents: number, start = today(), payDay?: number, downCents?: number, kind: PlanKind = 'down') {
   if (!c.plan_installments || totalCents < (c.plan_min_cents || 0)) return null
+  if (c.plan_down_cents && kind === 'thirds') return thirdsSchedule(totalCents, c.plan_final_date, start, payDay)
+  if (c.plan_down_cents) return downSchedule(totalCents, Math.max(c.plan_down_cents, downCents ?? 0), c.plan_final_date, start, payDay, Math.max(1, c.plan_installments - 1))
   return planSchedule(totalCents, c.plan_installments, c.plan_final_date, start, payDay)
 }
 
@@ -304,6 +356,7 @@ async function emailFamily(o: PlanOrder, kind: Kind, x: { error?: string; retry?
 
 async function sendLogged(o: PlanOrder, mail: Mail, kind: string, actor: string): Promise<boolean> {
   const [r] = await sendBatch([mail])
+  recordOrderEmail(o.id, kind, actor, mail, r)
   logContact(o.id, 'email', kind, actor, { subject: `To ${mail.to}: ${mail.subject}`, body: mail.text, ok: !!r?.ok, error: r?.ok ? '' : r?.error ?? 'Email failed' })
   if (!r?.ok) throw new UserError(`Email failed: ${r?.error ?? 'unknown error'}`)
   db.prepare('UPDATE orders SET last_reminder_at = ? WHERE id = ?').run(new Date().toISOString(), o.id)
