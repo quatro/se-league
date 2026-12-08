@@ -264,3 +264,21 @@ export function coachUnslot(seasonId: string, email: string, enrollmentId: strin
   updateEnrollment(e.id, { teamId: null }, `coach:${normEmail(email)}`)
   audit(`coach:${normEmail(email)}`, 'coach_removed', seasonId, e.kid_id, { team: t.name })
 }
+
+/**
+ * A corrected email (a typo, a new address): the coach's teams, the parent contacts and any
+ * unsent outreach follow it, so the coach notices, sign-in and family emails all reach the new one.
+ */
+export function moveEmail(from: string, to: string, actor: string) {
+  const a = normEmail(from), b = normEmail(to)
+  if (!a || !b || a === b) return { teams: 0, contacts: 0, outreach: 0 }
+  return db.transaction(() => {
+    const teams = db.prepare('UPDATE teams SET coach_email = ? WHERE coach_email = ?').run(b, a).changes
+    // A kid who already has the new address on file just drops the old one.
+    db.prepare(`DELETE FROM contacts WHERE lower(email) = ? AND kid_id IN (SELECT kid_id FROM contacts WHERE lower(email) = ?)`).run(a, b)
+    const contacts = db.prepare('UPDATE contacts SET email = ? WHERE lower(email) = ?').run(b, a).changes
+    const outreach = db.prepare(`UPDATE outreach_messages SET email = ? WHERE lower(email) = ? AND status = 'failed'`).run(b, a).changes
+    audit(actor, 'email_moved', null, null, { from: a, to: b, teams, contacts, outreach })
+    return { teams, contacts, outreach }
+  })()
+}

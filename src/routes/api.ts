@@ -405,7 +405,16 @@ admin.post('/users', wrap(async (req) => {
   if (b.invite) { await U.sendLoginLink(u.email, U.originFor(req), '/'); return { ok: true, message: `Added ${u.email} and emailed a sign-in link` } }
   return { ok: true, message: `Added ${u.email}` }
 }))
-admin.patch('/users/:id', wrap((req) => { U.updateUser(Number(p(req, 'id')), userBody.partial().parse(req.body), req, actor(req)) }))
+admin.patch('/users/:id', wrap((req) => {
+  const id = Number(p(req, 'id')), b = userBody.partial().parse(req.body), was = U.listUsers().find((u) => u.id === id)?.email
+  U.updateUser(id, b, req, actor(req))
+  if (!was || b.email === undefined || U.listUsers().find((u) => u.id === id)?.email === was) return { ok: true }
+  // The address moved: their teams, parent contacts and unsent outreach go with it.
+  const now = U.listUsers().find((u) => u.id === id)!.email, m = CO.moveEmail(was, now, actor(req))
+  L.changed()
+  const also = [m.teams && `${m.teams} team${m.teams > 1 ? 's' : ''}`, m.contacts && `${m.contacts} parent contact${m.contacts > 1 ? 's' : ''}`, m.outreach && `${m.outreach} unsent email${m.outreach > 1 ? 's' : ''}`].filter(Boolean)
+  return { ok: true, message: `Email changed to ${now}${also.length ? ` — also updated ${also.join(', ')}` : ''}` }
+}))
 admin.delete('/users/:id', wrap((req) => { U.removeUser(Number(p(req, 'id')), req, actor(req)) }))
 // For when email isn't set up (or a message went to spam): the admin hands the link over themselves.
 admin.post('/users/:id/link', wrap((req) => { mustSendLinks(req); return { url: U.linkFor(Number(p(req, 'id')), U.originFor(req)) } }))

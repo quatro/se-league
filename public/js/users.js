@@ -19,7 +19,7 @@ function renderUsers() {
       const coach = u.coaching || [];
       const latest = coach.length ? coach.filter((c) => c.season_id === coach[0].season_id) : [];
       return `<tr data-uid="${u.id}">
-      <td><div>${esc(u.email)}${u.email === me ? ' <span class="sub">(you)</span>' : ''}</div><input type="text" data-uname value="${esc(u.name)}" placeholder="Name" aria-label="Name for ${esc(u.email)}" style="min-width:9em;margin-top:4px"></td>
+      <td><div>${esc(u.email)}${u.email === me ? ' <span class="sub">(you)</span>' : ` <button class="linkbtn" data-uchg title="Fix a typo or use a new address">Change</button>`}</div><input type="text" data-uname value="${esc(u.name)}" placeholder="Name" aria-label="Name for ${esc(u.email)}" style="min-width:9em;margin-top:4px"></td>
       <td><label class="hat"><input type="checkbox" data-uadmin ${u.role === 'admin' ? 'checked' : ''} ${u.email === me ? 'disabled title="You can’t remove your own admin access"' : ''}> Admin</label></td>
       <td><label class="hat"><input type="checkbox" data-uboard ${u.board || u.role === 'admin' ? 'checked' : ''} ${u.role === 'admin' ? 'disabled title="Admins already see everything"' : ''}> Board</label></td>
       <td>${latest.length ? latest.map((c) => `<span class="chip">${esc(c.name)} · ${esc(c.division)} ${esc(c.season_id)}</span>`).join(' ') : '<span class="sub">—</span>'}</td>
@@ -74,6 +74,11 @@ $('userTable').onclick = async (e) => {
   const tr = e.target.closest('[data-uid]'); if (!tr) return;
   const u = US.list.find((x) => x.id === Number(tr.dataset.uid));
   if (e.target.matches('[data-uemail]')) act('POST', `/api/admin/users/${u.id}/email-link`, {});
+  if (e.target.matches('[data-uchg]')) {
+    const next = prompt(`New email for ${u.name || u.email}.\nTheir team's coach email and any parent contacts with ${u.email} change too. They'll need to sign in again.`, u.email);
+    if (!next || next.trim().toLowerCase() === u.email) return;
+    if (await act('PATCH', `/api/admin/users/${u.id}`, { email: next.trim() })) loadUsers();
+  }
   if (e.target.matches('[data-ucopy]')) {
     const r = await act('POST', `/api/admin/users/${u.id}/link`, {});
     if (!r?.url) return;
