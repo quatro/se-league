@@ -24,7 +24,7 @@ function renderUsers() {
       <td><label class="hat"><input type="checkbox" data-uboard ${u.board || u.role === 'admin' ? 'checked' : ''} ${u.role === 'admin' ? 'disabled title="Admins already see everything"' : ''}> Board</label></td>
       <td>${latest.length ? latest.map((c) => `<span class="chip">${esc(c.name)} · ${esc(c.division)} ${esc(c.season_id)}</span>`).join(' ') : '<span class="sub">—</span>'}${u.coachEmails ? `<div style="margin-top:4px"><select data-ucoachem aria-label="Registration emails for ${esc(u.email)}" title="Emails when a player registers in their division">${[['each', 'Email each registration'], ['daily', 'Daily summary'], ['off', 'No registration emails']].map(([v, l]) => `<option value="${v}" ${u.coachEmails.regs === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}</td>
       <td class="sub">${esc(u.last_login_at || 'Never')}</td>
-      <td class="row" style="flex-wrap:nowrap">${US.links && US.mail ? '<button class="mini" data-uemail>Email link</button>' : ''}${US.links ? '<button class="mini" data-ucopy>Copy link</button>' : ''}${u.email === me ? '' : '<button class="mini" data-uremove>Remove</button>'}</td></tr>`;
+      <td><div class="row" style="flex-wrap:nowrap;justify-content:flex-end">${US.links && US.mail ? '<button class="mini" data-uemail>Email link</button>' : ''}${US.links ? '<button class="mini" data-ucopy>Copy link</button>' : ''}${u.email === me ? '' : '<button class="mini" data-uremove>Remove</button>'}</div></td></tr>`;
     }).join('');
 }
 
