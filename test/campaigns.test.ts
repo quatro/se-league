@@ -325,6 +325,15 @@ test('returning players: matched from last season, confirmed by the family, kept
   assert.deepEqual(sibs('2015-02-02', '', '(859) 555-0101'), ['Grace'], 'or the parent phone')
   assert.deepEqual(sibs('2015-02-02', 'someone@example.com'), [], 'not their parent')
   assert.deepEqual(sibs('2019-08-08', 'pat.dob@example.com'), [], 'not the player')
+  // A filler number on file (123-456-7890) isn't a family: it links no one, and proves nothing.
+  const other = L.createKid('Otto Other', '2015-06-06')
+  L.enroll('2026', other.id, { divisionId: L.divisionByKey('2026', 'majors')!.id, teamId: astros.id, status: 'Registered' }, A)
+  addContact(other.id, { name: 'Olga Other', email: 'olga@example.com', phone: '123-456-7890' }, 'import')
+  addContact(will.id, { name: 'Pat Dob', email: '', phone: '123-456-7890' }, 'import')
+  assert.deepEqual(sibs('2015-02-02', 'pat.dob@example.com'), ['Grace'], 'not the family that shares a filler number')
+  assert.deepEqual(sibs('2015-02-02', '', '123-456-7890'), [], 'and typing the filler number proves nothing')
+  assert.ok(['1234567890', '(555) 555-5555', '000-000-0000', '+1 123 456 7890', '859-055-1234'].every((x) => C.telOf(x) === ''))
+  assert.equal(C.telOf('+1 (859) 351-7501'), '8593517501')
 
   // Parent first: their email → a code by email → their players. Nothing about the kids before the code.
   const { config } = await import('../src/config.js')

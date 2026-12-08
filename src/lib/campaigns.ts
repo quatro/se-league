@@ -303,6 +303,17 @@ function lev(a: string, b: string): number {
 }
 
 /**
+ * A phone number that could really be a family's: 10 digits with a real area code and exchange,
+ * not a filler like 123-456-7890 or one digit repeated. Anything else is ''.
+ */
+export function telOf(raw: string | null | undefined): string {
+  const d = String(raw ?? '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '')
+  if (!/^[2-9]\d{2}[2-9]\d{6}$/.test(d)) return ''
+  if (/^(\d)\1{9}$/.test(d) || '01234567890123456789'.includes(d) || '98765432109876543210'.includes(d)) return ''
+  return d
+}
+
+/**
  * Brothers and sisters of a returning player, offered so the family can add them in one click.
  * Only when the details are right on both counts: the player matches a kid on last season's
  * rosters (exactly, or a near miss the family confirmed), and the parent's email or mobile is one
@@ -311,21 +322,20 @@ function lev(a: string, b: string): number {
  */
 export function siblingMatches(c: Campaign, first: string, last: string, dob: string, email: string, phone: string) {
   const born = normDate(dob)
-  const mail = email.trim().toLowerCase(), tel = phone.replace(/\D/g, '').slice(-10)
+  const mail = email.trim().toLowerCase(), tel = telOf(phone)
   if (!born || (!mail && tel.length < 10)) return []
   // The player they confirmed — an exact match or a near miss (a birthdate slip, a nickname). What proves
   // it's this family is the parent's email or phone below, not the birthdate.
   const kid = returningMatches(c, first, last, dob).map((m) => db.prepare('SELECT * FROM kids WHERE id = ?').get(m.id) as Kid | undefined).find(Boolean)
   if (!kid) return []
   const mine = db.prepare('SELECT email, phone FROM contacts WHERE kid_id = ?').all(kid.id) as { email: string; phone: string }[]
-  const telOf = (p: string) => p.replace(/\D/g, '').slice(-10)
   const mailOk = !!mail && mine.some((x) => x.email === mail)
   const telOk = tel.length === 10 && mine.some((x) => telOf(x.phone) === tel)
   if (!mailOk && !telOk) return []
   const emails = [...new Set(mine.map((x) => x.email).filter(Boolean))], phones = new Set(mine.map((x) => telOf(x.phone)).filter((p) => p.length === 10))
   const ids = new Set<string>()
   for (const r of db.prepare(`SELECT kid_id, email, phone FROM contacts WHERE kid_id != ?`).all(kid.id) as { kid_id: string; email: string; phone: string }[])
-    if ((r.email && emails.includes(r.email)) || phones.has(telOf(r.phone))) ids.add(r.kid_id)
+    if ((r.email && emails.includes(r.email)) || (telOf(r.phone) && phones.has(telOf(r.phone)))) ids.add(r.kid_id)
   const s = ageSeason(c)
   const out: { kidId: string; firstName: string; lastName: string; birthdate: string; gender: string; division: string | null; team: string | null; year: number; registered: boolean }[] = []
   for (const id of ids) {
