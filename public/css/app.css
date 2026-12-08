@@ -1355,3 +1355,11 @@ tr.txunread td b{font-weight:800}
 .cvemopt:has(input:checked){border-color:var(--blue);background:color-mix(in srgb,var(--blue) 6%,transparent)}
 .cvemopt span{display:flex;flex-direction:column}.cvemopt small{color:var(--muted,#5d6577)}
 .cvemails .hat{display:flex;margin:6px 0}
+
+/* volunteers: role badges on families, and the Volunteers tab */
+.roles{display:flex;flex-wrap:wrap;gap:3px;margin:2px 0}
+.pill.role{color:var(--muted);font-size:.66rem;padding:0 6px}
+.pill.role.good{color:var(--blue)}
+.volchips{gap:6px;flex-wrap:wrap;margin:4px 0 10px}
+.volchips .chip{cursor:pointer}.volchips .chip.on{background:var(--blue);color:#fff;border-color:var(--blue)}
+.volnote{max-width:38em;font-size:.82rem}

@@ -143,7 +143,7 @@ function renderCampaigns() {
   const waiting = d.waitlist.reduce((a, w) => a + w.players.length, 0);
   const plan = c.plan_installments >= 2 && c.plan_final_date, planWorks = plan && planPreview(sampleTotal(), c.plan_installments, c.plan_final_date);
   // Two kinds of tab: what's happening (sign-ups as they come in) and how the registration is set up.
-  const LIVE = [['players', 'Players', t.players], ['waitlist', c.kind === 'spring' ? 'Waiting line' : 'Waitlist', waiting], ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length]];
+  const LIVE = [['players', 'Players', t.players], ['waitlist', c.kind === 'spring' ? 'Waiting line' : 'Waitlist', waiting], ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length], ['volunteers', 'Volunteers', volunteerFamilies(d).length]];
   const SETUP = [['details', 'Details', ''], ['programs', 'Divisions', progOn], ['fees', 'Fees', iOn], ['questions', 'Questions', qOn], ['plan', 'Payment plan', plan ? (planWorks ? 'On' : '!') : 'Off']];
   const SECTIONS = [...LIVE, ...SETUP];
   if (!SECTIONS.some(([k]) => k === CS.section)) CS.section = 'players';
@@ -175,6 +175,7 @@ function renderCampaigns() {
   <div id="regSection">${sectionHtml(CS.section)}</div>`;
   if (CS.section === 'orders') renderOrders();
   if (CS.section === 'players') renderPlayers();
+  if (CS.section === 'volunteers') renderVolunteers();
 }
 
 function sectionHtml(s) {
@@ -263,6 +264,7 @@ function sectionHtml(s) {
     </div></div>`;
   }
   if (s === 'waitlist') return waitlistPanel(d);
+  if (s === 'volunteers') return volunteersPanel(d);
   if (s === 'players') return playersPanel(d);
   return `<div class="panel"><div class="hd"><h2>Orders</h2><div class="row">
       <select id="ordFilter" style="width:auto" aria-label="Show">${[['paid', 'Paid'], ['unsynced', 'Paid, not in SportsEngine'], ['waitlisted', 'Waitlist'], ['pending', 'Checkout in progress'], ['refunded', 'Refunded'], ['cancelled', 'Abandoned'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${CS.filter === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -395,7 +397,7 @@ function renderPlayers() {
     + (ps.length ? ps.map((p) => `<tr class="${p.status === 'returner' ? 'pending-ret' : ''}">
       <td>${two(`<button class="linkbtn plname" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.name)}</button>`, `${p.returning ? 'Returning' : 'New'}${p.prior ? ` · ${esc(p.prior)}` : ''}`)}</td>
       <td>${esc(p.program)}</td><td>${reg(p)}</td><td>${payCell(p)}</td>
-      <td>${two(esc(p.family || '—'), [p.phone, p.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>'))}</td>
+      <td>${two(esc(p.family || '—') + roleBadges(CS.data.orders.find((o) => o.id === p.order_id)), [p.phone, p.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>'))}</td>
       <td class="c2" style="white-space:nowrap" title="${esc(when(p.signed_up))}">${p.signed_up ? esc(when(p.signed_up).replace(/,? \d+:\d+ [AP]M$/, '')) : ''}</td>
       <td style="white-space:nowrap">${actions(p)}</td></tr>`).join('')
       : `<tr><td colspan="7" class="note">${CS.pf.show === 'returners' ? 'Every returner we’re holding a seat for has registered.' : 'No players match.'}</td></tr>`);
@@ -551,6 +553,78 @@ async function saveNote(cell, save) {
   cell.innerHTML = noteHtml(o);
   cell.querySelector('[data-note]').focus();
 }
+/* ---------- volunteers: what each family offered to help with (the family "Are you interested in…" boxes) ---------- */
+const ROLE_SHORT = [[/head coach/i, 'Head coach', 'good'], [/assist/i, 'Asst. coach', 'good'], [/team mom|team parent/i, 'Team mom', ''], [/sponsor/i, 'Sponsor', ''], [/umpir/i, 'Umpire', ''], [/board/i, 'Board', '']];
+const roleShort = (opt) => (ROLE_SHORT.find(([re]) => re.test(opt)) || [null, opt.length > 24 ? `${opt.slice(0, 22)}…` : opt, '']);
+const volunteerQs = (d) => d.questions.filter((q) => q.scope === 'family' && q.type === 'multi' && q.options.length);
+// A family's other answers that say what they bring (experience, a spouse who'll help) — the free-text family questions.
+const noteQs = (d) => d.questions.filter((q) => q.scope === 'family' && ['text', 'textarea'].includes(q.type));
+const ownRoles = (o, d) => volunteerQs(d).flatMap((q) => [].concat(o.answers?.[q.id] ?? []).filter((v) => q.options.includes(v)));
+const famKey = (o) => String(o.guardian?.email || o.id).trim().toLowerCase();
+// What a family offered, across all their registrations (a second order for a sibling often skips the boxes).
+function orderRoles(o, d = CS.data) {
+  if (!o) return [];
+  const k = famKey(o), opts = [...new Set(volunteerQs(d).flatMap((q) => q.options))];
+  const mine = new Set(d.orders.filter((x) => LIVE_ORDER.includes(x.status) && famKey(x) === k).flatMap((x) => ownRoles(x, d)));
+  if (!LIVE_ORDER.includes(o.status)) ownRoles(o, d).forEach((v) => mine.add(v));
+  return opts.filter((v) => mine.has(v));
+}
+function roleBadges(o) {
+  const r = orderRoles(o);
+  return r.length ? `<div class="roles">${r.map((v) => { const [, l, c] = roleShort(v); return `<span class="pill role ${c}" title="${esc(v)}">${esc(l)}</span>`; }).join('')}</div>` : '';
+}
+const LIVE_ORDER = ['paid', 'waitlisted', 'held'];
+// One row per family (by parent email), with every player and note from all their registrations.
+function volunteerFamilies(d) {
+  const by = new Map();
+  for (const o of d.orders.filter((x) => LIVE_ORDER.includes(x.status))) by.set(famKey(o), [...(by.get(famKey(o)) ?? []), o]);
+  return [...by.values()].map((os) => {
+    const o = os.find((x) => ownRoles(x, d).length) || os[0];
+    return { o, roles: orderRoles(o, d), players: os.flatMap((x) => x.players.filter((p) => !['cancelled', 'pending'].includes(p.status))),
+      notes: noteQs(d).map((q) => [q.label, [...new Set(os.map((x) => String(x.answers?.[q.id] ?? '').trim()).filter(Boolean))].join(' / ')]).filter(([, v]) => v) };
+  }).filter((x) => x.roles.length);
+}
+function volunteersPanel(d) {
+  CS.vf = CS.vf || { role: '', div: '' };
+  const opts = [...new Set(volunteerQs(d).flatMap((q) => q.options))];
+  if (!opts.length) return `<div class="panel"><div class="hd"><h2>Volunteers</h2></div><div class="bd"><p class="lead">This registration doesn’t ask families how they’d like to help.</p><p class="note">Add a <b>Once per family</b> question with checkboxes (e.g. “Are you interested in…” Head coaching, Assistant coaching…) under <b>Questions</b>, and everyone who ticks one shows up here.</p></div></div>`;
+  const count = (v) => volunteerFamilies(d).filter((f) => f.roles.includes(v)).length;
+  return `<div class="panel"><div class="hd"><h2>Volunteers</h2><div class="row">
+      <select id="volDiv" style="width:auto" aria-label="Division"><option value="">Every division</option>${d.offerings.map((o) => `<option value="${esc(o.id)}" ${CS.vf.div === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
+      <button class="btn" data-act="volcsv">Download CSV</button></div></div>
+    <div class="bd"><p class="note">Families who ticked a box on “${esc(volunteerQs(d)[0].label)}” when they registered. Paid and waitlisted registrations only.</p>
+      <div class="row volchips" role="group" aria-label="Show">${[['', 'Everyone', volunteerFamilies(d).length], ...opts.map((v) => [v, roleShort(v)[1], count(v)])].map(([v, l, n]) => `<button class="chip ${CS.vf.role === v ? 'on' : ''}" data-vrole="${esc(v)}" aria-pressed="${CS.vf.role === v}" title="${esc(v || 'Everyone who ticked anything')}">${esc(l)} <b>${n}</b></button>`).join('')}</div>
+      <div class="scroll"><table class="kt" id="volTable"></table></div></div></div>`;
+}
+function shownVolunteers() {
+  const d = CS.data, f = CS.vf || { role: '', div: '' };
+  const rank = (x) => Math.min(...x.roles.map((v) => { const i = ROLE_SHORT.findIndex(([re]) => re.test(v)); return i < 0 ? 99 : i; }));
+  return volunteerFamilies(d).filter((x) => (!f.role || x.roles.includes(f.role)) && (!f.div || x.players.some((p) => p.offering_id === f.div)))
+    .sort((a, b) => rank(a) - rank(b) || `${a.o.guardian.lastName}`.localeCompare(`${b.o.guardian.lastName}`));
+}
+function renderVolunteers() {
+  const el = $('volTable'); if (!el) return;
+  const vs = shownVolunteers();
+  el.innerHTML = '<tr><th>Family</th><th>Wants to help with</th><th>Players</th><th>What they told us</th></tr>'
+    + (vs.length ? vs.map((x) => `<tr data-ord="${esc(x.o.id)}">
+      <td><b>${esc(`${x.o.guardian.firstName} ${x.o.guardian.lastName}`)}</b><div class="sub"><span class="nw">${esc(x.o.guardian.email)}</span><br><span class="nw">${esc(x.o.guardian.phone || '')}</span></div></td>
+      <td>${roleBadges(x.o)}</td>
+      <td>${x.players.map((p) => `<div><button class="linkbtn" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.first_name)} ${esc(p.last_name)}</button> <span class="sub">${esc(p.program || '')}</span></div>`).join('')}</td>
+      <td class="volnote">${x.notes.map(([l, v]) => `<div>${x.notes.length > 1 ? `<span class="sub">${esc(l)}:</span> ` : ''}${esc(v)}</div>`).join('') || '<span class="sub">—</span>'}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="note">Nobody matches.</td></tr>');
+}
+function volunteersCsv() {
+  const d = CS.data, q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const nq = noteQs(d);
+  const rows = [['Parent', 'Email', 'Phone', 'Wants to help with', 'Players', 'Divisions', ...nq.map((x) => x.label)],
+    ...shownVolunteers().map((x) => [`${x.o.guardian.firstName} ${x.o.guardian.lastName}`, x.o.guardian.email, x.o.guardian.phone, x.roles.join('; '),
+      x.players.map((p) => `${p.first_name} ${p.last_name}`).join('; '), [...new Set(x.players.map((p) => p.program))].join('; '), ...nq.map((qq) => x.o.answers?.[qq.id] ?? '')])];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv' }));
+  a.download = `volunteers-${d.campaign.slug}${CS.vf?.role ? `-${roleShort(CS.vf.role)[1].toLowerCase().replace(/[^a-z]+/g, '-')}` : ''}.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 function renderOrders() {
   const el = $('ordTable'); if (!el) return;
   const os = shownOrders();
@@ -558,7 +632,7 @@ function renderOrders() {
     + (os.length ? os.map((o) => {
       const [sl, sc] = ORDER_STATUS[o.status] ?? [o.status, ''];
       return `<tr data-ord="${esc(o.id)}"><td class="sub" style="white-space:nowrap">${esc(whenLocal(o.created_at.replace(' ', 'T') + (o.created_at.includes('Z') ? '' : 'Z')))}</td>
-      <td><b>${esc(`${o.guardian.firstName} ${o.guardian.lastName}`)}</b><div class="sub">${esc(o.guardian.email)}<br>${esc(o.guardian.phone)}</div></td>
+      <td><b>${esc(`${o.guardian.firstName} ${o.guardian.lastName}`)}</b>${roleBadges(o)}<div class="sub">${esc(o.guardian.email)}<br>${esc(o.guardian.phone)}</div></td>
       <td>${o.players.map((p) => `<div class="oplayer"><button class="linkbtn" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.first_name)} ${esc(p.last_name)}</button>
         <span class="sub">${esc(p.program)}${p.prior_match === 'new' ? ' · new' : p.prior_match ? ' · returning' : ''}${p.status !== 'registered' ? ` · ${esc(p.status)}` : ''}</span>${p.wait_pos ? ` <span class="pill wait">waitlist #${p.wait_pos}</span>` : ''}</div>`).join('')}</td>
       <td class="num">${dollars(o.total_cents)}${o.stripe_mode === 'test' ? '<div class="sub">test</div>' : ''}</td>
@@ -838,10 +912,13 @@ $('campEditor').addEventListener('click', async (e) => {
     $('regSection').innerHTML = sectionHtml(sec);
     if (sec === 'orders') renderOrders();
     if (sec === 'players') renderPlayers();
+    if (sec === 'volunteers') renderVolunteers();
     syncUrl();
     return;
   }
+  if (t.dataset.vrole !== undefined) { CS.vf.role = t.dataset.vrole; $('regSection').innerHTML = sectionHtml('volunteers'); return renderVolunteers(); }
   const a = t.dataset.act, id = t.dataset.id, d = CS.data;
+  if (a === 'volcsv') return volunteersCsv();
   if (a === 'new') return newDialog();
   if (a === 'status') return statusDialog(t.dataset.to);
   if (a === 'copyurl') { navigator.clipboard?.writeText(t.dataset.url).then(() => toast('Link copied'), () => prompt('Copy this:', t.dataset.url)); return; }
@@ -882,6 +959,7 @@ $('campEditor').addEventListener('input', (e) => { if (e.target.matches('[data-p
 $('campEditor').addEventListener('change', async (e) => {
   const t = e.target;
   if (t.id === 'ordFilter') { CS.filter = t.value; return renderOrders(); }
+  if (t.id === 'volDiv') { CS.vf.div = t.value; return renderVolunteers(); }
   if (t.matches('[data-pf]')) { CS.pf[t.dataset.pf] = t.value; return renderPlayers(); }
   const ord = t.closest('[data-ord]');
   if (ord && t.matches('[data-synced]')) { if (await act('POST', CA('/orders/synced'), { ids: [ord.dataset.ord], on: t.checked })) loadCampaigns(); return; }
