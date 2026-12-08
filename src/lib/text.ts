@@ -68,3 +68,14 @@ export function parseCsv(text: string): string[][] {
   if (row.some((x) => x.trim())) rows.push(row)
   return rows
 }
+
+/**
+ * A phone number that could really be a family's: 10 digits with a real area code and exchange,
+ * not a filler like 123-456-7890 or one digit repeated. Anything else is ''.
+ */
+export function telOf(raw: string | null | undefined): string {
+  const d = String(raw ?? '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '')
+  if (!/^[2-9]\d{2}[2-9]\d{6}$/.test(d)) return ''
+  if (/^(\d)\1{9}$/.test(d) || '01234567890123456789'.includes(d) || '98765432109876543210'.includes(d)) return ''
+  return d
+}

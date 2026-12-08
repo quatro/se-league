@@ -1,6 +1,6 @@
 import { db } from '../db.js'
 import { audit, changed, UserError, type Kid } from './league.js'
-import { nameKey, normDate, parseCsv, uid } from './text.js'
+import { nameKey, normDate, parseCsv, telOf, uid } from './text.js'
 
 // Parents and guardians, per kid. One kid can have several (mom and dad), and
 // one email can cover several kids (siblings) — outreach groups by email.
@@ -15,7 +15,7 @@ const digits = (s: string) => s.replace(/\D/g, '')
 export const contactsFor = (kidId: string) =>
   db.prepare('SELECT * FROM contacts WHERE kid_id = ? ORDER BY created_at, rowid').all(kidId) as Contact[]
 
-/** Add a contact, or fill in what an existing one (same kid + email, or same kid + phone) is missing. Returns 'added' | 'updated' | 'same'. */
+/** Add a contact, or fill in what an existing one (same kid + email, or same kid + phone) is missing — a filler phone counts as missing. Returns 'added' | 'updated' | 'same'. */
 export function addContact(kidId: string, p: ContactInput, source: Contact['source']): 'added' | 'updated' | 'same' {
   const email = normEmail(p.email), phone = (p.phone ?? '').trim(), name = (p.name ?? '').replace(/\s+/g, ' ').trim(), relation = (p.relation ?? '').trim()
   if (email && !emailOk(email)) throw new UserError(`“${p.email}” isn't an email address`)
@@ -27,7 +27,8 @@ export function addContact(kidId: string, p: ContactInput, source: Contact['sour
     db.prepare('INSERT INTO contacts (id, kid_id, name, email, phone, relation, source) VALUES (?, ?, ?, ?, ?, ?, ?)').run(uid(), kidId, name, email, phone, relation, source)
     return 'added'
   }
-  const next = { name: cur.name || name, phone: cur.phone || phone, relation: cur.relation || relation }
+  // A real number replaces a missing or filler one (123-456-7890 from an old import).
+  const next = { name: cur.name || name, phone: telOf(cur.phone) || !telOf(phone) ? cur.phone || phone : phone, relation: cur.relation || relation }
   if (next.name === cur.name && next.phone === cur.phone && next.relation === cur.relation) return 'same'
   db.prepare('UPDATE contacts SET name = ?, phone = ?, relation = ? WHERE id = ?').run(next.name, next.phone, next.relation, cur.id)
   return 'updated'

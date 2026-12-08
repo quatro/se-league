@@ -334,6 +334,12 @@ test('returning players: matched from last season, confirmed by the family, kept
   assert.deepEqual(sibs('2015-02-02', '', '123-456-7890'), [], 'and typing the filler number proves nothing')
   assert.ok(['1234567890', '(555) 555-5555', '000-000-0000', '+1 123 456 7890', '859-055-1234'].every((x) => C.telOf(x) === ''))
   assert.equal(C.telOf('+1 (859) 351-7501'), '8593517501')
+  // When that parent registers with a real number, it replaces the filler one; a real number on file stays.
+  addContact(other.id, { name: 'Olga Other', email: 'olga@example.com', phone: '(859) 351-7501' }, 'registration')
+  addContact(will.id, { name: 'Pat Dob', email: 'pat.dob@example.com', phone: '859-222-3333' }, 'registration')
+  const { contactsFor } = await import('../src/lib/contacts.js')
+  assert.deepEqual(contactsFor(other.id).map((x) => x.phone), ['(859) 351-7501'])
+  assert.ok(contactsFor(will.id).some((x) => x.phone === '859-555-0101') && !contactsFor(will.id).some((x) => x.phone === '859-222-3333'))
 
   // Parent first: their email → a code by email → their players. Nothing about the kids before the code.
   const { config } = await import('../src/config.js')
