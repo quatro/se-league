@@ -658,3 +658,31 @@ addColumn('order_players', 'refunded_cents', 'INTEGER NOT NULL DEFAULT 0')
 // Waitlist with a deposit: a player who goes onto the waitlist pays at least the plan minimum to hold their place
 // (more if the family likes); they're placed on hold (league_hold) and refunded in full if not placed.
 addColumn('campaigns', 'line_deposit', 'INTEGER NOT NULL DEFAULT 0')
+// A player the league must never contact a family about again (e.g. a child who has passed away): no outreach,
+// reminders, registration pre-fill, sibling offers, coach rosters or roll-over. The reason is for admins only.
+addColumn('kids', 'no_contact', `TEXT NOT NULL DEFAULT ''`)
+// What each coach wants emailed (by email). No row = the defaults: every registration and waitlist join,
+// in their own division and its partner (Majors + Minors).
+db.exec(`CREATE TABLE IF NOT EXISTS coach_prefs (
+  email      TEXT PRIMARY KEY,
+  regs       TEXT NOT NULL DEFAULT 'each' CHECK (regs IN ('each','daily','off')),
+  waitlist   INTEGER NOT NULL DEFAULT 1,
+  partner    INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by TEXT NOT NULL DEFAULT ''
+)`)
+// Registrations waiting for a coach's once-a-day summary.
+db.exec(`CREATE TABLE IF NOT EXISTS coach_digest (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  email      TEXT NOT NULL,
+  season_id  TEXT NOT NULL,
+  day        TEXT NOT NULL,             -- league date it was queued
+  waiting    INTEGER NOT NULL DEFAULT 0,
+  name       TEXT NOT NULL,
+  division   TEXT NOT NULL,
+  facts      TEXT NOT NULL DEFAULT '',
+  coach_name TEXT NOT NULL DEFAULT '',
+  teams      TEXT NOT NULL DEFAULT '',
+  sent_at    TEXT
+)`)
+db.exec(`CREATE INDEX IF NOT EXISTS coach_digest_open ON coach_digest(sent_at, day)`)

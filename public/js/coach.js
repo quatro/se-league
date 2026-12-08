@@ -25,6 +25,7 @@ async function loadCoach() {
   const v = await act('GET', `/api/coach?${cvQ()}`);
   if (!v) return;
   CV.v = v;
+  CV.prefs = await act('GET', `/api/coach/emails?${cvQ()}`);
   // Changing answers is for the coach themselves (or an admin); a Board member looking at another coach's page only reads it.
   $('coachBody').classList.toggle('mine', canEdit() || !isAdmin() || CV.as === S.me.user.email);
   renderCoach();
@@ -59,7 +60,32 @@ function renderCoach() {
     <h3 class="subhd">Returning players who haven’t registered yet <span class="sub">${esc(where)}</span></h3>
     ${table('<th>What we’ve heard</th>', v.expected, (p) => `<td>${heard(p)}</td>`, 'Every returning player has registered.')}
     ${v.waitlist.length ? `<h3 class="subhd">Waitlist</h3>${table('', v.waitlist, () => '', '')}` : ''}
-    <p class="note">You’ll get an email each time a player registers for ${esc(where)}.</p>`;
+    ${emailsHtml(v)}`;
+  if (location.hash === '#emails') document.getElementById('emails')?.scrollIntoView();
+}
+
+/* ---- which emails this coach gets ---- */
+function emailsHtml(v) {
+  const p = CV.prefs; if (!p) return '';
+  const can = canEdit() || CV.as === S.me.user.email || !isAdmin();
+  const dis = can ? '' : 'disabled';
+  const mine = v.teams.map((t) => t.division).filter((d, i, a) => a.indexOf(d) === i);
+  const partner = v.divisions.filter((d) => !mine.includes(d));
+  const radio = (val, label, sub) => `<label class="cvemopt"><input type="radio" name="cvregs" value="${val}" ${p.regs === val ? 'checked' : ''} ${dis}><span><b>${label}</b><small>${sub}</small></span></label>`;
+  return `<section class="cvemails" id="emails"><h3 class="subhd">Emails ${isAdmin() && CV.as !== S.me.user.email ? `<span class="sub">for ${esc(CV.as)}</span>` : ''}</h3>
+    <div class="cvemrow" role="radiogroup" aria-label="When a player registers">
+      ${radio('each', 'Each registration', 'An email as each player signs up')}
+      ${radio('daily', 'Daily summary', 'One email each morning with yesterday’s sign-ups')}
+      ${radio('off', 'None', 'Check this page instead')}
+    </div>
+    <label class="hat"><input type="checkbox" data-cvem="waitlist" ${p.waitlist ? 'checked' : ''} ${dis} ${p.regs === 'off' ? 'disabled' : ''}> Include players who join the waitlist</label>
+    ${partner.length ? `<label class="hat"><input type="checkbox" data-cvem="partner" ${p.partner ? 'checked' : ''} ${dis} ${p.regs === 'off' ? 'disabled' : ''}> Include ${esc(partner.join(' + '))} registrations, not just ${esc(mine.join(' + '))}</label>` : ''}
+  </section>`;
+}
+async function saveEmails(body) {
+  const r = await act('PUT', `/api/coach/emails?${cvQ()}`, body);
+  if (r?.prefs) CV.prefs = r.prefs;
+  renderCoach();
 }
 
 /* ---- your team: returners, what each family said, add a missing one ---- */
@@ -104,6 +130,10 @@ function guideFocus() {
 }
 
 /* ---- events ---- */
+$('view-coach').addEventListener('change', (e) => {
+  if (e.target.name === 'cvregs') saveEmails({ regs: e.target.value });
+  if (e.target.dataset.cvem) saveEmails({ [e.target.dataset.cvem]: e.target.checked });
+});
 $('view-coach').addEventListener('click', async (e) => {
   if (e.target.closest('[data-guide]')) { CV.guideStep = 0; try { localStorage.removeItem(cvKey()); } catch { /* */ } renderCoach(); return; }
   if (e.target.closest('[data-gnext]')) {

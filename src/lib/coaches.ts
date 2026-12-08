@@ -106,15 +106,22 @@ export function registrationMail(enrollmentId: string) {
   const group = withGroup(d)
   const gids = new Set(group.map((x) => x.id))
   // One message per coach, even if they coach two teams in the group.
-  const coaches = new Map<string, { name: string; teams: string[] }>()
+  const coaches = new Map<string, { name: string; teams: string[]; own: boolean; mode: 'each' | 'daily' }>()
+  const waiting = e.status === 'Waitlist'
   for (const t of coachTeams(e.season_id).filter((t) => gids.has(t.division_id))) {
-    const c = coaches.get(t.coach_email) ?? { name: t.coach, teams: [] }
+    const c = coaches.get(t.coach_email) ?? { name: t.coach, teams: [], own: false, mode: 'each' as const }
     c.teams.push(t.name)
+    if (t.division_id === d.id) c.own = true
     coaches.set(t.coach_email, c)
+  }
+  // Each coach's own choices: which of these they want, and whether one at a time or once a day.
+  for (const [to, c] of coaches) {
+    const p = coachPrefs(to)
+    if (p.regs === 'off' || (waiting && !p.waitlist) || (!c.own && !p.partner)) coaches.delete(to)
+    else c.mode = p.regs
   }
   if (!coaches.size) return null
   const age = ageIn(s, e.birthdate, e.age)
-  const waiting = e.status === 'Waitlist'
   const last = e.returning_team_id ? team(e.returning_team_id) : undefined
   const lastDiv = last ? division(last.division_id) : undefined
   const facts = [
@@ -140,15 +147,16 @@ export function registrationMail(enrollmentId: string) {
       '',
       `See your division’s players: ${link}`,
       '',
-      `You’re getting this because you coach the ${c.teams.join(' and the ')} in ${config.leagueName}.`,
+      `You’re getting this because you coach the ${c.teams.join(' and the ')} in ${config.leagueName}. Choose which emails you get: ${link}#emails`,
     ]
     const html = `<p>Hi ${esc(hi)},</p>
 <p><b>${esc(e.name)}</b>${age != null ? ` (league age ${age})` : ''} ${waiting ? 'joined the waitlist for' : 'just registered for'} <b>${esc(d.name)}</b>.</p>
 <ul>${facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
 <p>${esc(where)} now has <b>${counts.reg ?? 0}</b> registered${counts.exp ? `, and ${counts.exp} returning ${counts.exp === 1 ? 'player hasn’t' : 'players haven’t'} registered yet` : ''}.</p>
 <p><a href="${esc(link)}">See your division’s players</a></p>
-<p style="color:#5d6577;font-size:13px">You’re getting this because you coach the ${esc(c.teams.join(' and the '))} in ${esc(config.leagueName)}.</p>`
-    return { to, subject, text: lines.join('\n'), html }
+<p style="color:#5d6577;font-size:13px">You’re getting this because you coach the ${esc(c.teams.join(' and the '))} in ${esc(config.leagueName)}. <a href="${esc(link)}#emails">Choose which emails you get</a>.</p>`
+    return { to, subject, text: lines.join('\n'), html, mode: c.mode,
+      digest: { season_id: e.season_id, waiting: waiting ? 1 : 0, name: `${e.name}${age != null ? ` (age ${age})` : ''}`, division: d.name, facts: facts.join(' · '), coach_name: c.name, teams: c.teams.join(' and the ') } }
   })
 }
 
@@ -156,8 +164,14 @@ export function registrationMail(enrollmentId: string) {
 export async function notifyCoaches(enrollmentId: string): Promise<number> {
   try {
     if (!mailConfigured()) return 0
-    const mails = registrationMail(enrollmentId)
-    if (!mails?.length) return 0
+    const all = registrationMail(enrollmentId)
+    if (!all?.length) return 0
+    // Coaches who asked for a daily summary get it in tomorrow morning's email instead.
+    for (const m of all.filter((m) => m.mode === 'daily'))
+      db.prepare(`INSERT INTO coach_digest (email, season_id, day, waiting, name, division, facts, coach_name, teams) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(m.to, m.digest.season_id, leagueToday(), m.digest.waiting, m.digest.name, m.digest.division, m.digest.facts, m.digest.coach_name, m.digest.teams)
+    const mails = all.filter((m) => m.mode === 'each').map(({ to, subject, text, html }) => ({ to, subject, text, html }))
+    if (!mails.length) return 0
     const sent = await sendBatch(mails)
     const ok = sent.filter((x) => x.ok).length
     const e = db.prepare('SELECT season_id, kid_id FROM enrollments WHERE id = ?').get(enrollmentId) as { season_id: string; kid_id: string } | undefined
@@ -183,7 +197,7 @@ export interface Returner { enrollmentId: string; name: string; age: number | nu
 /** Returners held on a team (not drafted picks), by name. */
 function teamReturners(s: Season, teamId: string): Returner[] {
   const rows = db.prepare(`SELECT p.id, k.name, k.birthdate, p.age, p.status, p.intent, p.intent_by, p.kid_id FROM placements p JOIN kids k ON k.id = p.kid_id
-    WHERE p.season_id = ? AND p.picked_in IS NULL AND (p.returning_team_id = ? OR p.team_id = ?) ORDER BY k.name`).all(s.id, teamId, teamId) as
+    WHERE p.season_id = ? AND p.picked_in IS NULL AND k.no_contact = '' AND (p.returning_team_id = ? OR p.team_id = ?) ORDER BY k.name`).all(s.id, teamId, teamId) as
     { id: string; name: string; birthdate: string | null; age: number | null; status: string; intent: string; intent_by: string; kid_id: string }[]
   const slotted = db.prepare(`SELECT 1 FROM audit WHERE season_id = ? AND kid_id = ? AND action = 'coach_slotted'`)
   return rows.map((r) => ({
@@ -227,7 +241,7 @@ export function coachCandidates(seasonId: string, email: string, teamId: string,
     FROM kids k JOIN placements pp ON pp.kid_id = k.id AND pp.season_id = ?
     LEFT JOIN divisions pd ON pd.id = pp.eff_division_id LEFT JOIN teams pt ON pt.id = pp.eff_team_id
     LEFT JOIN placements cur ON cur.kid_id = k.id AND cur.season_id = ?
-    WHERE k.name LIKE ? ORDER BY (pt.name = ?) DESC, k.name LIMIT 60`).all(prev.id, s.id, like, team(teamId)!.name) as
+    WHERE k.name LIKE ? AND k.no_contact = '' ORDER BY (pt.name = ?) DESC, k.name LIMIT 60`).all(prev.id, s.id, like, team(teamId)!.name) as
     { kid_id: string; name: string; birthdate: string | null; prev_age: number | null; prev_key: string | null; prev_div: string | null; prev_team: string | null
       cur_id: string | null; cur_team: string | null; cur_ret: string | null; cur_pick: string | null; cur_status: string | null }[]
   return rows.map((r) => {
@@ -281,4 +295,72 @@ export function moveEmail(from: string, to: string, actor: string) {
     audit(actor, 'email_moved', null, null, { from: a, to: b, teams, contacts, outreach })
     return { teams, contacts, outreach }
   })()
+}
+
+// ---------- each coach's email choices ----------
+
+export interface CoachPrefs { regs: 'each' | 'daily' | 'off'; waitlist: boolean; partner: boolean }
+const DEFAULT_PREFS: CoachPrefs = { regs: 'each', waitlist: true, partner: true }
+const leagueToday = (now = new Date()) => now.toLocaleDateString('en-CA', { timeZone: config.timeZone })
+
+export function coachPrefs(email: string): CoachPrefs {
+  const r = db.prepare('SELECT regs, waitlist, partner FROM coach_prefs WHERE email = ?').get(normEmail(email)) as { regs: CoachPrefs['regs']; waitlist: number; partner: number } | undefined
+  return r ? { regs: r.regs, waitlist: !!r.waitlist, partner: !!r.partner } : { ...DEFAULT_PREFS }
+}
+
+export function saveCoachPrefs(email: string, p: Partial<CoachPrefs>, actor: string): CoachPrefs {
+  const e = normEmail(email)
+  if (!coachSeasons(e).length) throw new UserError('That email doesn’t coach a team')
+  const next = { ...coachPrefs(e), ...p }
+  db.prepare(`INSERT INTO coach_prefs (email, regs, waitlist, partner, updated_at, updated_by) VALUES (?, ?, ?, ?, datetime('now'), ?)
+    ON CONFLICT(email) DO UPDATE SET regs = excluded.regs, waitlist = excluded.waitlist, partner = excluded.partner, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
+    .run(e, next.regs, next.waitlist ? 1 : 0, next.partner ? 1 : 0, actor)
+  // Switching off the daily summary: anything still queued goes in the next one regardless, unless it's off entirely.
+  if (next.regs === 'off') db.prepare('UPDATE coach_digest SET sent_at = ? WHERE email = ? AND sent_at IS NULL').run('skipped', e)
+  audit(actor, 'coach_emails', null, null, { email: e, ...next })
+  return next
+}
+
+/** What each coach has chosen, for the admin's list. */
+export function allCoachPrefs(): Record<string, CoachPrefs> {
+  const out: Record<string, CoachPrefs> = {}
+  for (const r of db.prepare('SELECT email, regs, waitlist, partner FROM coach_prefs').all() as { email: string; regs: CoachPrefs['regs']; waitlist: number; partner: number }[])
+    out[r.email] = { regs: r.regs, waitlist: !!r.waitlist, partner: !!r.partner }
+  return out
+}
+
+/** Morning summary (from 7am league time) of the previous days' registrations, one email per coach. */
+export async function sendCoachDigests(now = new Date()): Promise<number> {
+  const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: config.timeZone, hour: 'numeric', hourCycle: 'h23' }).format(now))
+  if (hour < 7 || !mailConfigured()) return 0
+  type Q = { id: number; email: string; season_id: string; day: string; waiting: number; name: string; division: string; facts: string; coach_name: string; teams: string }
+  const rows = db.prepare('SELECT * FROM coach_digest WHERE sent_at IS NULL AND day < ? ORDER BY id').all(leagueToday(now)) as Q[]
+  if (!rows.length) return 0
+  const by = new Map<string, Q[]>()
+  for (const r of rows) by.set(r.email, [...(by.get(r.email) ?? []), r])
+  const link = `${config.baseUrl}/coach`
+  const mails = [...by].map(([to, list]) => {
+    const hi = list.at(-1)!.coach_name.trim().split(/\s+/)[0] || 'Coach'
+    const reg = list.filter((r) => !r.waiting), wait = list.filter((r) => r.waiting)
+    const n = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`
+    const subject = `Registrations: ${[reg.length && n(reg.length, 'new player'), wait.length && `${wait.length} on the waitlist`].filter(Boolean).join(', ')}`
+    const item = (r: Q) => `${r.name} — ${r.division}${r.facts ? ` (${r.facts})` : ''}`
+    const sec = (h: string, l: Q[]) => (l.length ? [h, ...l.map((r) => `• ${item(r)}`), ''] : [])
+    const text = [`Hi ${hi},`, '', `Since your last summary:`, '', ...sec('Registered', reg), ...sec('Joined the waitlist', wait),
+      `See your division’s players: ${link}`, '', `You’re getting this daily summary because you coach the ${list.at(-1)!.teams} in ${config.leagueName}. Choose which emails you get: ${link}#emails`].join('\n')
+    const hsec = (h: string, l: Q[]) => (l.length ? `<p><b>${esc(h)}</b></p><ul>${l.map((r) => `<li><b>${esc(r.name)}</b> — ${esc(r.division)}${r.facts ? ` <span style="color:#5d6577">(${esc(r.facts)})</span>` : ''}</li>`).join('')}</ul>` : '')
+    const html = `<p>Hi ${esc(hi)},</p><p>Since your last summary:</p>${hsec('Registered', reg)}${hsec('Joined the waitlist', wait)}
+<p><a href="${esc(link)}">See your division’s players</a></p>
+<p style="color:#5d6577;font-size:13px">You’re getting this daily summary because you coach the ${esc(list.at(-1)!.teams)} in ${esc(config.leagueName)}. <a href="${esc(link)}#emails">Choose which emails you get</a>.</p>`
+    return { to, subject, text, html, ids: list.map((r) => r.id) }
+  })
+  const sent = await sendBatch(mails.map(({ to, subject, text, html }) => ({ to, subject, text, html })))
+  let ok = 0
+  mails.forEach((m, i) => {
+    if (!sent[i]?.ok) return // tried again on the next run
+    ok++
+    for (const id of m.ids) db.prepare(`UPDATE coach_digest SET sent_at = datetime('now') WHERE id = ?`).run(id)
+  })
+  audit('coaches', 'coach_digest', null, null, { to: mails.map((m) => m.to), sent: ok, errors: sent.filter((x) => !x.ok).map((x) => x.error) })
+  return ok
 }

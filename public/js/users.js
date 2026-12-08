@@ -22,7 +22,7 @@ function renderUsers() {
       <td><div>${esc(u.email)}${u.email === me ? ' <span class="sub">(you)</span>' : ` <button class="linkbtn" data-uchg title="Fix a typo or use a new address">Change</button>`}</div><input type="text" data-uname value="${esc(u.name)}" placeholder="Name" aria-label="Name for ${esc(u.email)}" style="min-width:9em;margin-top:4px"></td>
       <td><label class="hat"><input type="checkbox" data-uadmin ${u.role === 'admin' ? 'checked' : ''} ${u.email === me ? 'disabled title="You can’t remove your own admin access"' : ''}> Admin</label></td>
       <td><label class="hat"><input type="checkbox" data-uboard ${u.board || u.role === 'admin' ? 'checked' : ''} ${u.role === 'admin' ? 'disabled title="Admins already see everything"' : ''}> Board</label></td>
-      <td>${latest.length ? latest.map((c) => `<span class="chip">${esc(c.name)} · ${esc(c.division)} ${esc(c.season_id)}</span>`).join(' ') : '<span class="sub">—</span>'}</td>
+      <td>${latest.length ? latest.map((c) => `<span class="chip">${esc(c.name)} · ${esc(c.division)} ${esc(c.season_id)}</span>`).join(' ') : '<span class="sub">—</span>'}${u.coachEmails ? `<div style="margin-top:4px"><select data-ucoachem aria-label="Registration emails for ${esc(u.email)}" title="Emails when a player registers in their division">${[['each', 'Email each registration'], ['daily', 'Daily summary'], ['off', 'No registration emails']].map(([v, l]) => `<option value="${v}" ${u.coachEmails.regs === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}</td>
       <td class="sub">${esc(u.last_login_at || 'Never')}</td>
       <td class="row" style="flex-wrap:nowrap">${US.links && US.mail ? '<button class="mini" data-uemail>Email link</button>' : ''}${US.links ? '<button class="mini" data-ucopy>Copy link</button>' : ''}${u.email === me ? '' : '<button class="mini" data-uremove>Remove</button>'}</td></tr>`;
     }).join('');
@@ -67,6 +67,7 @@ $('userTable').onchange = async (e) => {
     await act('PATCH', `/api/admin/users/${u.id}`, { board: on }, `${u.email} ${on ? 'is on the Board of Directors' : 'is off the Board'}`);
     loadUsers();
   }
+  if (e.target.matches('[data-ucoachem]')) { if (await act('PUT', `/api/admin/users/${u.id}/coach-emails`, { regs: e.target.value })) u.coachEmails.regs = e.target.value; }
   if (e.target.matches('[data-uname]')) { if (await act('PATCH', `/api/admin/users/${u.id}`, { name: e.target.value }, 'Saved')) u.name = e.target.value; }
 };
 

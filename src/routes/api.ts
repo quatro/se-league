@@ -58,6 +58,12 @@ api.get('/api/coach', requireUser, wrap((req) => {
 }))
 // A coach manages their own team's returners (admins can act as any coach with ?as=).
 const coachAs = (req: { query: Record<string, unknown>; admin?: unknown; user?: { email: string } }) => (typeof req.query.as === 'string' && req.admin ? req.query.as : req.user!.email)
+// Which emails a coach gets (their own choice; an admin can set it for them with ?as=).
+api.get('/api/coach/emails', requireUser, wrap((req) => CO.coachPrefs(coachAs(req))))
+api.put('/api/coach/emails', requireUser, wrap((req) => {
+  const b = z.object({ regs: z.enum(['each', 'daily', 'off']).optional(), waitlist: z.boolean().optional(), partner: z.boolean().optional() }).parse(req.body)
+  return { prefs: CO.saveCoachPrefs(coachAs(req), b, actor(req)), message: 'Email choices saved' }
+}))
 api.post('/api/coach/intent', requireUser, wrap((req) => {
   const b = z.object({ season: z.string(), enrollmentId: z.string(), intent: z.enum(['yes', 'no', 'unsure']) }).parse(req.body)
   CO.coachSetIntent(b.season, coachAs(req), b.enrollmentId, b.intent)
@@ -397,13 +403,20 @@ admin.post('/registrations/manual', wrap((req) => {
 const canSendLinks = (req: Request) => !!req.admin && config.linkSenders.includes(req.user!.email.toLowerCase())
 function mustSendLinks(req: Request) { if (!canSendLinks(req)) throw new L.UserError('Only the league’s sign-in owner can send sign-in links to other people') }
 const userBody = z.object({ email: z.string().max(200), name: z.string().max(120).optional(), role: z.enum(['user', 'admin']), board: z.boolean().optional() })
-admin.get('/users', wrap((req) => ({ users: U.listUsers().map((u) => ({ ...u, coaching: CO.coachingFor(u.email) })), mail: U.mailOn(), canSendLinks: canSendLinks(req) })))
+admin.get('/users', wrap((req) => ({ users: U.listUsers().map((u) => ({ ...u, coaching: CO.coachingFor(u.email), coachEmails: CO.coachSeasons(u.email).length ? CO.coachPrefs(u.email) : null })), mail: U.mailOn(), canSendLinks: canSendLinks(req) })))
 admin.post('/users', wrap(async (req) => {
   const b = userBody.extend({ invite: z.boolean().optional() }).parse(req.body)
   if (b.invite) mustSendLinks(req)
   const u = U.addUser(b, actor(req))
   if (b.invite) { await U.sendLoginLink(u.email, U.originFor(req), '/'); return { ok: true, message: `Added ${u.email} and emailed a sign-in link` } }
   return { ok: true, message: `Added ${u.email}` }
+}))
+// Admin, from the Users list: a coach's email choices.
+admin.put('/users/:id/coach-emails', wrap((req) => {
+  const u = U.listUsers().find((x) => x.id === Number(p(req, 'id'))); if (!u) throw new L.UserError('Unknown user')
+  const b = z.object({ regs: z.enum(['each', 'daily', 'off']).optional(), waitlist: z.boolean().optional(), partner: z.boolean().optional() }).parse(req.body)
+  const r = CO.saveCoachPrefs(u.email, b, actor(req))
+  return { ok: true, message: `${u.name || u.email}: ${r.regs === 'off' ? 'no registration emails' : r.regs === 'daily' ? 'a daily summary' : 'an email for each registration'}` }
 }))
 admin.patch('/users/:id', wrap((req) => {
   const id = Number(p(req, 'id')), b = userBody.partial().parse(req.body), was = U.listUsers().find((u) => u.id === id)?.email

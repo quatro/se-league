@@ -5,6 +5,7 @@ import { config, isProd, ROOT } from './config.js'
 import './db.js'
 import { loadAuth } from './lib/auth.js'
 import { runPlans } from './lib/plans.js'
+import { sendCoachDigests } from './lib/coaches.js'
 import { api } from './routes/api.js'
 import { register, stripeWebhook } from './routes/register.js'
 import { webhookRouter } from './routes/webhooks.js'
@@ -58,7 +59,7 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
 app.listen(config.port, '127.0.0.1', () => console.log(`${config.leagueName} league app on http://127.0.0.1:${config.port}`))
 
 // Payment plans: charge what's due and send the "coming up" reminders. Every 15 minutes, first run a minute after start.
-const planTick = () => runPlans().catch((e) => console.error('[plans]', e))
+const planTick = () => { runPlans().catch((e) => console.error('[plans]', e)); sendCoachDigests().catch((e) => console.error('[coach digest]', e)) }
 setTimeout(planTick, 60_000)
 setInterval(planTick, 15 * 60_000)
 // Opening day: once registration opens to everyone, charge and register the early sign-ups. Checked every minute.

@@ -237,7 +237,7 @@ export function returningMatches(c: Campaign, first: string, last: string, dob: 
   // Everyone on last season's rosters with this last name, or this exact full name.
   const rows = (db.prepare(`SELECT k.id, k.name, k.name_key, k.birthdate, k.gender, p.status, p.age, p.eff_team_id, d.name AS division, d.min_age, d.max_age, t.name AS team
     FROM placements p JOIN kids k ON k.id = p.kid_id LEFT JOIN divisions d ON d.id = p.eff_division_id LEFT JOIN teams t ON t.id = p.eff_team_id
-    WHERE p.season_id = ? AND (k.name_key = ? OR k.name_key LIKE ?)`)
+    WHERE p.season_id = ? AND k.no_contact = '' AND (k.name_key = ? OR k.name_key LIKE ?)`)
     .all(prior.id, fullKey, `% ${lastKey}`) as { id: string; name: string; name_key: string; birthdate: string | null; gender: string; status: string; age: number | null; eff_team_id: string | null; division: string | null; min_age: number | null; max_age: number | null; team: string | null }[])
     .filter((r) => r.status === 'Registered' || r.eff_team_id)
   const firstOf = (r: { name_key: string }) => r.name_key.slice(0, r.name_key.length - lastKey.length - 1)
@@ -332,7 +332,7 @@ export function siblingMatches(c: Campaign, first: string, last: string, dob: st
   const out: { kidId: string; firstName: string; lastName: string; birthdate: string; gender: string; division: string | null; team: string | null; year: number; registered: boolean }[] = []
   for (const id of ids) {
     const k = db.prepare('SELECT * FROM kids WHERE id = ?').get(id) as Kid | undefined
-    if (!k?.birthdate) continue
+    if (!k?.birthdate || (k as Kid & { no_contact?: string }).no_contact) continue
     const parts = k.name.trim().split(/\s+/), firstName = parts[0] ?? '', lastName = parts.slice(1).join(' ')
     // Must have played last season (the same check as the returning-player lookup) and still fit a program here.
     const m = returningMatches(c, firstName, lastName, k.birthdate).find((x) => x.id === id)

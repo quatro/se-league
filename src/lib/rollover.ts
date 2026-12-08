@@ -49,10 +49,11 @@ function plan(from: Season, toYear: number) {
   const fromDivs = divisions(from.id)
   const toSeason: Season = { ...from, id: String(toYear), year: toYear }
   const kids = new Map((db.prepare('SELECT id, birthdate FROM kids').all() as { id: string; birthdate: string | null }[]).map((k) => [k.id, k.birthdate]))
+  const noContact = new Set((db.prepare(`SELECT id FROM kids WHERE no_contact <> ''`).all() as { id: string }[]).map((k) => k.id))
   const rows: { p: Placement; target: Division | undefined; keepTeam: string | null; age: number | null; early: boolean }[] = []
   let skipped = 0
   for (const p of placements(from.id)) {
-    if (!PLAYED.includes(p.status) || !p.eff_division_id) { skipped++; continue }
+    if (!PLAYED.includes(p.status) || !p.eff_division_id || noContact.has(p.kid_id)) { skipped++; continue }
     const cur = fromDivs.find((d) => d.id === p.eff_division_id)!
     const birthdate = kids.get(p.kid_id) ?? null
     const ageNow = ageIn(from, birthdate, p.age)

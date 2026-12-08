@@ -106,11 +106,11 @@ export function audience(seasonId: string, f: Partial<Filter> & { kind?: Kind; c
   const rows = (kidIds?.length
     ? db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, d.sort
       FROM enrollments e JOIN kids k ON k.id = e.kid_id JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id
-      WHERE e.season_id = ? AND e.status <> 'Registered' AND e.kid_id IN (${kidIds.map(() => '?').join(',')})
+      WHERE e.season_id = ? AND e.status <> 'Registered' AND k.no_contact = '' AND e.kid_id IN (${kidIds.map(() => '?').join(',')})
       ORDER BY d.sort, t.name, k.name`).all(seasonId, ...kidIds)
     : db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, d.sort
       FROM enrollments e JOIN kids k ON k.id = e.kid_id JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id
-      WHERE e.season_id = ? AND e.returner = 1 AND e.status IN (${statuses.map(() => '?').join(',')})
+      WHERE e.season_id = ? AND e.returner = 1 AND k.no_contact = '' AND e.status IN (${statuses.map(() => '?').join(',')})
         ${divisionIds.length ? `AND e.division_id IN (${divisionIds.map(() => '?').join(',')})` : ''}
       ORDER BY d.sort, t.name, k.name`).all(seasonId, ...statuses, ...divisionIds)) as (AudienceKid & { sort: number })[]
   const ch = f.channel ?? 'email'
@@ -262,7 +262,7 @@ function familyOf(m: Msg): Family {
   const ids = JSON.parse(m.kid_ids) as string[]
   const o = outreach(m.outreach_id)!
   const kids = ids.map((id) => db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status FROM enrollments e JOIN kids k ON k.id = e.kid_id
-    JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id WHERE e.season_id = ? AND e.kid_id = ?`).get(o.season_id, id) as AudienceKid | undefined).filter(Boolean) as AudienceKid[]
+    JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id WHERE e.season_id = ? AND e.kid_id = ? AND k.no_contact = ''`).get(o.season_id, id) as AudienceKid | undefined).filter(Boolean) as AudienceKid[]
   return { email: m.email, phone: m.phone, name: m.name, kids }
 }
 
@@ -421,7 +421,7 @@ export function invite(slugStr: string, tok: string) {
   const [gFirst = '', ...gRest] = m.name.trim().split(/\s+/)
   const players = (JSON.parse(m.kid_ids) as string[]).flatMap((kidId) => {
     const k = db.prepare('SELECT * FROM kids WHERE id = ?').get(kidId) as Kid | undefined
-    if (!k || db.prepare(`SELECT 1 FROM enrollments WHERE season_id = ? AND kid_id = ? AND status = 'Registered'`).get(o.season_id, kidId)) return []
+    if (!k || (k as Kid & { no_contact?: string }).no_contact || db.prepare(`SELECT 1 FROM enrollments WHERE season_id = ? AND kid_id = ? AND status = 'Registered'`).get(o.season_id, kidId)) return []
     const [first = '', ...rest] = k.name.split(/\s+/)
     const returning = k.birthdate && returningMatches(c, first, rest.join(' '), k.birthdate).some((x) => x.id === k.id) ? k.id : undefined
     return [{ firstName: first, lastName: rest.join(' '), birthdate: k.birthdate ?? '', gender: k.gender || '', returning }]
@@ -440,7 +440,7 @@ export function interestPage(tok: string) {
   const s = mustSeason(o.season_id), c = campaign(o.campaign_id)
   const kids = (JSON.parse(m.kid_ids) as string[]).flatMap((id) => {
     const r = db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, e.intent FROM enrollments e JOIN kids k ON k.id = e.kid_id
-      LEFT JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id WHERE e.season_id = ? AND e.kid_id = ?`).get(o.season_id, id) as
+      LEFT JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id WHERE e.season_id = ? AND e.kid_id = ? AND k.no_contact = ''`).get(o.season_id, id) as
       { id: string; name: string; division: string | null; team: string | null; status: string; intent: string } | undefined
     return r ? [{ id: r.id, name: r.name, division: r.division, team: r.team, registered: r.status === 'Registered', intent: r.intent || null }] : []
   })
@@ -554,7 +554,7 @@ export function interestTracker(seasonId: string) {
 function reminderTargets(seasonId: string, days: number) {
   const cutoff = new Date(Date.now() - days * 864e5).toISOString()
   const pendingOf = db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, e.intent, e.intent_by FROM enrollments e JOIN kids k ON k.id = e.kid_id
-    LEFT JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id WHERE e.season_id = ? AND e.kid_id = ?`)
+    LEFT JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id WHERE e.season_id = ? AND e.kid_id = ? AND k.no_contact = ''`)
   const out: { m: ThreadMsg; byEmail: boolean; byText: boolean; all: Family; pending: Family }[] = []
   for (const m of threadMsgs(seasonId)) {
     const last = lastTouch(m)

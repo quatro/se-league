@@ -32,7 +32,7 @@ export function familyKids(c: Campaign, email: string) {
   for (const id of kidIdsFor(email)) {
     const r = db.prepare(`SELECT k.*, d.name AS division, t.name AS team FROM placements p JOIN kids k ON k.id = p.kid_id
       LEFT JOIN divisions d ON d.id = p.eff_division_id LEFT JOIN teams t ON t.id = p.eff_team_id
-      WHERE p.season_id = ? AND p.kid_id = ? AND (p.status = 'Registered' OR p.eff_team_id IS NOT NULL)`).get(prior.id, id) as (Kid & { division: string | null; team: string | null }) | undefined
+      WHERE p.season_id = ? AND p.kid_id = ? AND k.no_contact = '' AND (p.status = 'Registered' OR p.eff_team_id IS NOT NULL)`).get(prior.id, id) as (Kid & { division: string | null; team: string | null }) | undefined
     if (!r) continue
     const age = r.birthdate ? leagueAge(r.birthdate, s.year, s.age_cutoff) : null
     // Aged out (or too young for anything offered): not part of this registration.

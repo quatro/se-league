@@ -325,6 +325,11 @@ test('returning players: matched from last season, confirmed by the family, kept
   assert.deepEqual(sibs('2015-02-02', '', '(859) 555-0101'), ['Grace'], 'or the parent phone')
   assert.deepEqual(sibs('2015-02-02', 'someone@example.com'), [], 'not their parent')
   assert.deepEqual(sibs('2019-08-08', 'pat.dob@example.com'), [], 'not the player')
+  // A player marked "don't contact" (a family's loss) never comes up again: not as a sibling, not as a returner.
+  db.prepare(`UPDATE kids SET no_contact = 'family request' WHERE id = ?`).run(grace.id)
+  assert.deepEqual(sibs('2015-02-02', 'pat.dob@example.com'), [])
+  assert.deepEqual(C.returningMatches(c, 'Grace', 'Dob', '2015-09-09'), [])
+  db.prepare(`UPDATE kids SET no_contact = '' WHERE id = ?`).run(grace.id)
   // A filler number on file (123-456-7890) isn't a family: it links no one, and proves nothing.
   const other = L.createKid('Otto Other', '2015-06-06')
   L.enroll('2026', other.id, { divisionId: L.divisionByKey('2026', 'majors')!.id, teamId: astros.id, status: 'Registered' }, A)
@@ -491,6 +496,36 @@ test('coaches: named with an email, told when a player registers, and see their 
   L.saveDivision('2027', minors, { ...d, keep_teams: !!d.keep_teams, closed: !!d.closed, notify_coaches: false }, A)
   assert.equal(CO.registrationMail(mo.id), null)
   L.saveDivision('2027', minors, { ...d, keep_teams: !!d.keep_teams, closed: !!d.closed, notify_coaches: true }, A)
+  // Each coach chooses: a Majors coach can skip Minors registrations…
+  assert.deepEqual(CO.coachPrefs('rae@example.com'), { regs: 'each', waitlist: true, partner: true })
+  CO.saveCoachPrefs('rae@example.com', { partner: false }, 'rae@example.com')
+  assert.deepEqual(CO.registrationMail(mo.id)!.map((m) => m.to), ['lee@example.com'])
+  assert.throws(() => CO.saveCoachPrefs('nobody@example.com', { regs: 'off' }, A), /doesn’t coach/)
+  // …or turn them off, or take one summary a day.
+  CO.saveCoachPrefs('lee@example.com', { regs: 'off' }, A)
+  assert.equal(CO.registrationMail(mo.id), null)
+  CO.saveCoachPrefs('lee@example.com', { regs: 'daily' }, A)
+  CO.saveCoachPrefs('rae@example.com', { partner: true }, A)
+  const { config } = await import('../src/config.js')
+  const realFetch = globalThis.fetch, sentTo: string[][] = [], bodies: string[] = []
+  const was = { ...config.mail }
+  Object.assign(config.mail, { resendApiKey: 're_test', from: 'League <x@example.com>' })
+  globalThis.fetch = (async (_u: string, init: { body: string }) => { const b = JSON.parse(init.body); const list = Array.isArray(b) ? b : [b]; sentTo.push(list.map((m: { to: string[] | string }) => [].concat(m.to as never)).flat()); bodies.push(init.body); return new Response(JSON.stringify({ data: list.map((_: unknown, i: number) => ({ id: `m${i}` })) }), { status: 200 }) }) as typeof fetch
+  try {
+    await CO.notifyCoaches(mo.id)
+    assert.deepEqual(sentTo.flat(), ['rae@example.com'], 'Lee’s is held for the summary')
+    sentTo.length = 0
+    const noon = new Date()
+    assert.equal(await CO.sendCoachDigests(noon), 0, 'nothing from today yet')
+    db.prepare(`UPDATE coach_digest SET day = '2000-01-01'`).run()
+    const morning = new Date(Date.UTC(2030, 0, 15, 14)) // 9am Eastern
+    assert.equal(await CO.sendCoachDigests(morning), 1)
+    assert.deepEqual(sentTo.flat(), ['lee@example.com'])
+    assert.match(bodies.at(-1)!, /Registrations: 1 new player/)
+    assert.match(bodies.at(-1)!, /Mo Kid/)
+    assert.equal(await CO.sendCoachDigests(morning), 0, 'sent once')
+  } finally { globalThis.fetch = realFetch; Object.assign(config.mail, was) }
+  CO.saveCoachPrefs('lee@example.com', { regs: 'each' }, A)
 })
 
 test('coaches record what returners’ families said, and slot in last season’s players — only their own', async () => {
