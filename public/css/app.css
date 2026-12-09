@@ -1383,3 +1383,27 @@ tr.txunread td b{font-weight:800}
 .rett .retbtns .mini.on{background:var(--ink,#1b2533);color:#fff;border-color:transparent}
 .rett tr.retno td{opacity:.7}
 .retbulk{gap:8px;align-items:center;padding:8px 10px;margin:6px 0;border-radius:8px;background:color-mix(in srgb,var(--accent,#2a6ebb) 8%,transparent)}
+
+/* Users: read at a glance, change in the Manage dialog */
+.ubar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:10px}
+.ubar .volchips{margin:0}
+.ubar input[type=search]{flex:0 1 260px;min-width:180px}
+.ubar-sum{flex-basis:100%;margin:0}
+.utable td{padding-top:8px;padding-bottom:8px;vertical-align:top}
+.utable .uwho b{display:block}.utable .uwho small{display:block;color:var(--muted);font-size:.8rem}
+.utable .uteam{display:block;white-space:nowrap}
+.utable .nowrap{white-space:nowrap}
+.chip.acc-admin{border-color:var(--ink);color:var(--ink)}
+.chip.acc-board{border-color:var(--blue);color:var(--blue)}
+.uem{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;background:none;border:1px solid transparent;border-radius:6px;padding:3px 8px 3px 10px;margin:-3px 0 0 -10px;cursor:pointer;color:var(--ink);font:inherit;border-left:3px solid var(--blue)}
+.uem:hover,.uem:focus-visible{border-color:var(--line);border-left-color:var(--blue);background:color-mix(in srgb,var(--blue) 5%,transparent)}
+.uem.daily{border-left-color:var(--ok)}
+.uem.off{border-left-color:var(--muted)}
+.uem.off b{color:var(--muted)}
+.uem small{color:var(--muted);font-size:.78rem}
+.uem small.warn{color:var(--warn)}
+#dlg:has(.umdlg){width:min(640px,calc(100vw - 24px))}
+.umdlg .cvemrow{margin:4px 0}
+.uminc{display:grid;gap:8px}
+.uminc.dim{opacity:.5}
+.uwarn{margin:0;padding:8px 10px;border-radius:6px;border-left:3px solid var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent);font-size:.88rem}

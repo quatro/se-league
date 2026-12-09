@@ -359,6 +359,43 @@ const fmt = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US'
  * Sunday games, and whether every team plays on the league's big days (days noted "Opening Day" or
  * "Super Saturday" on any division's schedule; a Saturday's following Sunday counts as the same weekend).
  */
+/**
+ * When a division's games start and finish, by kind of day (weeknights, Saturdays, Sundays), leaving out the
+ * big weekends. "Usual" start times are the ones most games use; anything else is an edge case, and so is a
+ * game that finishes after the usual last game does. The big weekends get each day's first start and last finish.
+ */
+type TimedSlot = Pick<Slot, 'date' | 'start' | 'end' | 'resource_id' | 'kind' | 'note'>
+const mostCommon = (xs: string[], late = false) => {
+  const t = new Map<string, number>(); for (const x of xs) t.set(x, (t.get(x) ?? 0) + 1)
+  return [...t].sort((a, b) => b[1] - a[1] || (late ? b[0].localeCompare(a[0]) : a[0].localeCompare(b[0])))[0]?.[0] ?? null
+}
+function gameTimes(slots: TimedSlot[], bigDates: Map<string, string>) {
+  const kindOf = (date: string) => { const w = dow(date); return w === 0 ? 'sunday' : w === 6 ? 'saturday' : 'weeknight' }
+  const window = (xs: TimedSlot[]) => ({ games: xs.length, first: xs.map((x) => x.start).sort()[0]!, last_end: xs.map((x) => x.end).sort().at(-1)!, fields: [...new Set(xs.map((x) => x.resource_id))] })
+  const league = slots.filter((x) => x.kind === 'league' && !bigDates.has(x.date))
+  const groups = (['weeknight', 'saturday', 'sunday'] as const).map((key) => {
+    const xs = league.filter((x) => kindOf(x.date) === key)
+    const dates = [...new Set(xs.map((x) => x.date))]
+    const days = dates.map((d) => window(xs.filter((x) => x.date === d)))
+    // The usual day: the most common first start and the most common last finish across these days.
+    // (a start time counts as regular when it's used often: twice or more, and by a sixth of the games)
+    const tally = new Map<string, number>(); for (const x of xs) tally.set(x.start, (tally.get(x.start) ?? 0) + 1)
+    const starts = [...tally].map(([t, n]) => ({ t, n })).sort((a, b) => a.t.localeCompare(b.t))
+    const first = starts.find((x) => x.n >= 2 && x.n >= xs.length / 6)?.t ?? mostCommon(days.map((d) => d.first)), done = mostCommon(days.map((d) => d.last_end))
+    // Edge cases: earlier than the usual first start, later than the usual finish, or a one-off start time.
+    const edges = xs.map((x) => ({ x, why: first && x.start < first ? 'early' : done && x.end > done ? 'late' : (tally.get(x.start) ?? 0) < 2 && xs.length > 4 ? 'odd' : '' }))
+      .filter((e) => e.why).map(({ x, why }) => ({ date: x.date, start: x.start, end: x.end, resource_id: x.resource_id, note: x.note, why }))
+    return { key, games: xs.length, days: dates.length, first, done, starts: starts.filter((x) => x.n >= 2).map((x) => x.t), edges }
+  })
+  const special = (pick: (x: TimedSlot) => boolean) => [...new Set(slots.filter(pick).map((x) => x.date))].sort()
+    .map((date) => ({ date, ...window(slots.filter((x) => x.date === date)) }))
+  return {
+    groups,
+    big: special((x) => bigDates.has(x.date)).map((d) => ({ ...d, key: bigDates.get(d.date)! })),
+    playoffs: special((x) => x.kind !== 'league' && !bigDates.has(x.date)),
+  }
+}
+
 export function seasonSummary(seasonId: string) {
   const divs = db.prepare('SELECT id, key, name, teams, sort FROM divisions WHERE season_id = ? ORDER BY sort, name').all(seasonId) as { id: string; key: string; name: string; teams: number; sort: number }[]
   const plans = db.prepare('SELECT * FROM sched_plans WHERE season_id = ?').all(seasonId) as Plan[]
@@ -369,6 +406,8 @@ export function seasonSummary(seasonId: string) {
     if (ds[0]) big.push({ key, label, date: ds.find((x) => dow(x) === 6) ?? ds[0] })
   }
   const nextDay = (d: string) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10) }
+  // Opening Day and Super Saturday weekends (Saturday + the Sunday after) are packed on purpose: reported on their own.
+  const bigDates = new Map(big.flatMap((b) => [[b.date, b.key], [nextDay(b.date), b.key]] as [string, string][]))
   const rows = divs.map((d) => {
     const p = plans.find((x) => x.division_id === d.id)
     if (!p) return { id: d.id, name: d.name, teams: d.teams, scheduled: false as const }
@@ -387,8 +426,8 @@ export function seasonSummary(seasonId: string) {
       first: league[0]?.date ?? s.slots[0]?.date ?? null, last_league: league.at(-1)?.date ?? null,
       playoff_teams: p.playoff_teams, playoff_games: po.length, playoff_target: s.targets.playoffs, playoffs_start: po[0]?.date ?? null, final: s.summary.final,
       sundays: { games: sundays.length, league: sundays.filter((x) => x.kind === 'league').length, playoff: sundays.filter((x) => x.kind !== 'league').length, dates: [...new Set(sundays.map((x) => x.date))] },
-      days, issues: s.summary.issues,
+      days, issues: s.summary.issues, times: gameTimes(s.slots, bigDates),
     }
   })
-  return { season: seasonId, big_days: big, divisions: rows }
+  return { season: seasonId, big_days: big, divisions: rows, fields: Object.fromEntries(resources().map((r) => [r.id, r.name])) }
 }

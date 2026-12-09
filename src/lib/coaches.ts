@@ -33,6 +33,24 @@ export function coachDivisions(seasonId: string, email: string): Division[] {
   return divisions(seasonId).filter((d) => mine.has(d.id))
 }
 
+/**
+ * What a coach's registration emails cover, in their latest season: their own divisions, the
+ * divisions they share a group with (the "partner" choice), and any of those with coach emails off.
+ */
+export function coachEmailScope(email: string) {
+  const season = coachSeasons(email)[0]
+  if (!season) return null
+  const e = normEmail(email)
+  const own = new Set(coachTeams(season).filter((t) => t.coach_email === e).map((t) => t.division_id))
+  const all = coachDivisions(season, e)
+  return {
+    season,
+    own: all.filter((d) => own.has(d.id)).map((d) => d.name),
+    partner: all.filter((d) => !own.has(d.id)).map((d) => d.name),
+    off: all.filter((d) => !d.notify_coaches).map((d) => d.name),
+  }
+}
+
 /** Every team this email coaches, newest season first — shown as their Coach role on the Users page. */
 export function coachingFor(email: string) {
   return (db.prepare(`SELECT t.season_id, t.name, d.name AS division FROM teams t JOIN divisions d ON d.id = t.division_id

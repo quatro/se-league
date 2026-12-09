@@ -128,8 +128,58 @@ function renderSummary() {
           : `<tr><td>${esc(d.name)}</td><td class="num">${d.teams}</td><td colspan="${6 + sm.big_days.length}" class="sub">No schedule yet</td></tr>`).join('')}
       </table></div>
       <p class="note">Games per team: each league game counts for both teams. “Big days” are the dates noted Opening Day or Super Saturday on the schedule; a division whose teams play the next day (Sunday) counts as playing that weekend.</p>
-    </div></div>`;
+    </div></div>
+    ${timesHtml(sm, on)}`;
   $('schBody').querySelectorAll('[data-sumdiv]').forEach((b) => (b.onclick = () => { SCH.div = b.dataset.sumdiv; try { localStorage.setItem('sched-div', SCH.div); } catch { /* */ } loadSchedule(); }));
+}
+
+/* Game times: the usual window each kind of day (big weekends and playoffs apart), and every game outside it. */
+function timesHtml(sm, on) {
+  if (!on.length || !on.every((d) => d.times)) return ''; // server not updated yet
+  const T = (hm) => t12(hm, true).replace(':00 ', ' ');
+  const span = (a, b) => `${T(a)} – ${T(b)}`;
+  const KIND = { weeknight: 'Weeknights', saturday: 'Saturdays', sunday: 'Sundays' };
+  const field = (id) => esc(sm.fields[id] || id);
+  const g = (d, k) => d.times.groups.find((x) => x.key === k);
+  const cell = (x) => !x?.games ? '<td class="sub">—</td>'
+    : `<td><b>${span(x.first, x.done)}</b><div class="c2">${x.starts.length ? `Starts ${x.starts.map(T).join(', ')}` : ''}<br>${x.games} games · ${x.days} ${x.key === 'weeknight' ? 'nights' : 'days'}</div>${x.edges.length ? `<span class="st warn">${x.edges.length} outside the usual</span>` : '<span class="st ok">All in the window</span>'}</td>`;
+  // Big weekends: flag a day that starts earlier or runs later than the division's usual Saturday.
+  const bigDays = [...new Set(on.flatMap((d) => d.times.big.map((b) => b.date)))].sort();
+  const bigCell = (d, date) => {
+    const b = d.times.big.find((x) => x.date === date); if (!b) return '<td class="sub">—</td>';
+    const sat = utc(date).getUTCDay() === 0 ? null : g(d, 'saturday'), early = sat?.first && b.first < sat.first, late = sat?.done && b.last_end > sat.done;
+    return `<td><b>${span(b.first, b.last_end)}</b><div class="c2">${b.games} game${b.games === 1 ? '' : 's'} · ${b.fields.map(field).join(', ')}</div>${!sat ? '<span class="c2">Sunday afternoon</span>' : ''}${early || late ? `<span class="st warn">${[early && 'earlier', late && 'later'].filter(Boolean).join(' & ')} than a usual Saturday</span>` : ''}</td>`;
+  };
+  const WHY = { early: (x) => `Starts before the usual ${T(x.first)}`, late: (x) => `Ends after the usual ${T(x.done)} finish`, odd: () => 'One-off start time' };
+  const edges = on.flatMap((d) => d.times.groups.flatMap((x) => x.edges.map((e) => ({ ...e, div: d.name, grp: x })))).sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start));
+  const latest = on.flatMap((d) => d.times.groups.filter((x) => x.done).map((x) => ({ d, x }))).sort((a, b) => b.x.done.localeCompare(a.x.done))[0];
+  const earliest = on.flatMap((d) => d.times.big.map((b) => ({ d, b }))).sort((a, b) => a.b.first.localeCompare(b.b.first))[0];
+  // The general approach, from the data: weeknight window, each division's Saturday start, and whether regular Sundays are used.
+  const wk = on.map((d) => g(d, 'weeknight')).filter((x) => x?.games), sats = on.map((d) => ({ d, x: g(d, 'saturday') })).filter((y) => y.x?.games);
+  const satBy = new Map(); for (const y of sats) satBy.set(y.x.first, [...(satBy.get(y.x.first) || []), shortDiv(y.d.name)]);
+  const sundays = on.filter((d) => g(d, 'sunday')?.games).map((d) => shortDiv(d.name));
+  const approach = [
+    wk.length ? `<b>Weeknights</b> start ${[...new Set(wk.map((x) => x.first))].sort().map(T).join(' or ')} with games back to back, finishing by ${T(wk.map((x) => x.done).sort().at(-1))} at the latest.` : '',
+    sats.length ? `<b>Saturdays</b> run in fixed slots: ${[...satBy].sort((a, b) => a[0].localeCompare(b[0])).map(([t, ds]) => `${ds.join(', ')} from ${T(t)}`).join('; ')}.` : '',
+    sundays.length ? `<b>Sundays</b> are used in the regular season by ${sundays.join(', ')}.` : '<b>Sundays</b> are only used on the big weekends.',
+    `Opening Day and Super Saturday are packed on purpose${earliest ? ` — the earliest first pitch is ${T(earliest.b.first)} (${esc(shortDiv(earliest.d.name))}, ${sDay(earliest.b.date)})` : ''}.`,
+  ].filter(Boolean).join(' ');
+  return `<div class="panel"><div class="hd"><h2>Game times</h2><span class="sub">When games usually start and finish — and every game outside that</span></div><div class="bd">
+    <p class="lead" style="margin-top:0">${approach}</p>
+    <h3 class="subhd">Usual windows <span class="sub">regular season, big weekends and playoffs not included</span></h3>
+    <div class="scroll"><table class="kt sumt"><tr><th>Division</th><th>Weeknights</th><th>Saturdays</th><th>Sundays</th></tr>
+      ${on.map((d) => `<tr><td><b>${esc(d.name)}</b></td>${['weeknight', 'saturday', 'sunday'].map((k) => cell(g(d, k))).join('')}</tr>`).join('')}</table></div>
+    ${bigDays.length ? `<h3 class="subhd">Opening Day &amp; Super Saturday weekends <span class="sub">first pitch – last finish each day</span></h3>
+    <div class="scroll"><table class="kt sumt"><tr><th>Division</th>${bigDays.map((x) => `<th>${sDay(x)}<div class="sub">${esc(sm.big_days.find((b) => b.date === x || addDays(b.date, 1) === x)?.label || '')}</div></th>`).join('')}</tr>
+      ${on.map((d) => `<tr><td><b>${esc(d.name)}</b></td>${bigDays.map((x) => bigCell(d, x)).join('')}</tr>`).join('')}</table></div>` : ''}
+    <h3 class="subhd">Playoffs <span class="sub">first pitch – last finish each day</span></h3>
+    <div class="scroll"><table class="kt sumt"><tr><th>Division</th><th>Days</th></tr>
+      ${on.filter((d) => d.times.playoffs.length).map((d) => `<tr><td><b>${esc(d.name)}</b></td><td>${d.times.playoffs.map((p) => `<span class="nw"><b>${sDay(p.date)}</b> ${span(p.first, p.last_end)}${p.games > 1 ? ` <span class="sub">(${p.games})</span>` : ''}</span>`).join(' · ')}</td></tr>`).join('')}</table></div>
+    <h3 class="subhd">Edge cases <span class="sub">${edges.length} regular-season game${edges.length === 1 ? '' : 's'} outside the usual window</span></h3>
+    ${edges.length ? `<div class="scroll"><table class="kt"><tr><th>Date</th><th>Time</th><th>Division</th><th>Field</th><th>Why it stands out</th></tr>
+      ${edges.map((e) => `<tr><td>${sDay(e.date)}</td><td class="nw">${span(e.start, e.end)}</td><td>${esc(e.div)}</td><td>${field(e.resource_id)}</td><td>${WHY[e.why](e.grp)}${e.note ? `<div class="c2">${esc(e.note)}</div>` : ''}</td></tr>`).join('')}</table></div>`
+      : '<p class="note">Every regular-season game fits its division’s usual window.</p>'}
+  </div></div>`;
 }
 
 /* ---------- weekly plan: every field across every division, one week ---------- */

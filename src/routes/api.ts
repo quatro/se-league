@@ -422,7 +422,7 @@ admin.post('/registrations/manual', wrap((req) => {
 const canSendLinks = (req: Request) => !!req.admin && config.linkSenders.includes(req.user!.email.toLowerCase())
 function mustSendLinks(req: Request) { if (!canSendLinks(req)) throw new L.UserError('Only the league’s sign-in owner can send sign-in links to other people') }
 const userBody = z.object({ email: z.string().max(200), name: z.string().max(120).optional(), role: z.enum(['user', 'admin']), board: z.boolean().optional() })
-admin.get('/users', wrap((req) => ({ users: U.listUsers().map((u) => ({ ...u, coaching: CO.coachingFor(u.email), coachEmails: CO.coachSeasons(u.email).length ? CO.coachPrefs(u.email) : null })), mail: U.mailOn(), canSendLinks: canSendLinks(req) })))
+admin.get('/users', wrap((req) => ({ users: U.listUsers().map((u) => ({ ...u, coaching: CO.coachingFor(u.email), coachEmails: CO.coachSeasons(u.email).length ? CO.coachPrefs(u.email) : null, emailScope: CO.coachEmailScope(u.email) })), mail: U.mailOn(), canSendLinks: canSendLinks(req) })))
 admin.post('/users', wrap(async (req) => {
   const b = userBody.extend({ invite: z.boolean().optional() }).parse(req.body)
   if (b.invite) mustSendLinks(req)
@@ -435,7 +435,7 @@ admin.put('/users/:id/coach-emails', wrap((req) => {
   const u = U.listUsers().find((x) => x.id === Number(p(req, 'id'))); if (!u) throw new L.UserError('Unknown user')
   const b = z.object({ regs: z.enum(['each', 'daily', 'off']).optional(), waitlist: z.boolean().optional(), partner: z.boolean().optional() }).parse(req.body)
   const r = CO.saveCoachPrefs(u.email, b, actor(req))
-  return { ok: true, message: `${u.name || u.email}: ${r.regs === 'off' ? 'no registration emails' : r.regs === 'daily' ? 'a daily summary' : 'an email for each registration'}` }
+  return { ok: true, message: `${u.name || u.email}: ${r.regs === 'off' ? 'no registration emails' : `${r.regs === 'daily' ? 'a daily summary' : 'an email for each registration'}${r.waitlist ? ', waitlist included' : ', no waitlist'}`}` }
 }))
 admin.patch('/users/:id', wrap((req) => {
   const id = Number(p(req, 'id')), b = userBody.partial().parse(req.body), was = U.listUsers().find((u) => u.id === id)?.email
