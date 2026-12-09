@@ -661,6 +661,8 @@ addColumn('campaigns', 'line_deposit', 'INTEGER NOT NULL DEFAULT 0')
 // A player the league must never contact a family about again (e.g. a child who has passed away): no outreach,
 // reminders, registration pre-fill, sibling offers, coach rosters or roll-over. The reason is for admins only.
 addColumn('kids', 'no_contact', `TEXT NOT NULL DEFAULT ''`)
+// Payment-plan price lock: this returner keeps the campaign's starting per-player minimum after it steps up (families waiting on assistance).
+addColumn('enrollments', 'plan_lock', `INTEGER NOT NULL DEFAULT 0`)
 // What each coach wants emailed (by email). No row = the defaults: every registration and waitlist join,
 // in their own division and its partner (Majors + Minors).
 db.exec(`CREATE TABLE IF NOT EXISTS coach_prefs (

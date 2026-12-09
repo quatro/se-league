@@ -7,7 +7,7 @@
    in a focused dialog, never in a grid of always-open inputs. */
 'use strict';
 
-const CS = { list: [], id: null, data: null, filter: 'paid', busy: false, section: 'details', pf: { q: '', div: '', show: 'signed', who: '' } };
+const CS = { list: [], id: null, data: null, filter: 'paid', busy: false, section: 'details', pf: { q: '', div: '', show: 'signed', who: '', sort: '' } };
 try { CS.section = localStorage.getItem('league-reg-section') || 'players'; } catch { /* private mode */ }
 const dollars = (c) => `$${(c / 100).toFixed(2)}`;
 const cash = (c) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
@@ -143,8 +143,9 @@ function renderCampaigns() {
   const waiting = d.waitlist.reduce((a, w) => a + w.players.length, 0);
   const plan = c.plan_installments >= 2 && c.plan_final_date, planWorks = plan && planPreview(sampleTotal(), c.plan_installments, c.plan_final_date);
   // Two kinds of tab: what's happening (sign-ups as they come in) and how the registration is set up.
-  const LIVE = [['players', 'Players', t.players], ['waitlist', c.kind === 'spring' ? 'Waiting line' : 'Waitlist', waiting], ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length], ['volunteers', 'Volunteers', volunteerFamilies(d).length]];
-  const SETUP = [['details', 'Details', ''], ['programs', 'Divisions', progOn], ['fees', 'Fees', iOn], ['questions', 'Questions', qOn], ['plan', 'Payment plan', plan ? (planWorks ? 'On' : '!') : 'Off']];
+  // "In line" is the quick list of who's waiting; the waiting line's settings and forecast live under Setup.
+  const LIVE = [['players', 'Players', t.players], ['inline', 'In line', d.roster.players.filter(inLine).length], ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length], ['volunteers', 'Volunteers', volunteerFamilies(d).length]];
+  const SETUP = [['details', 'Details', ''], ['programs', 'Divisions', progOn], ['fees', 'Fees', iOn], ['questions', 'Questions', qOn], ['plan', 'Payment plan', plan ? (planWorks ? 'On' : '!') : 'Off'], ['waitlist', c.kind === 'spring' ? 'Waiting line' : 'Waitlist', waiting]];
   const SECTIONS = [...LIVE, ...SETUP];
   if (!SECTIONS.some(([k]) => k === CS.section)) CS.section = 'players';
 
@@ -174,7 +175,7 @@ function renderCampaigns() {
   </nav>
   <div id="regSection">${sectionHtml(CS.section)}</div>`;
   if (CS.section === 'orders') renderOrders();
-  if (CS.section === 'players') renderPlayers();
+  if (CS.section === 'players' || CS.section === 'inline') renderPlayers();
   if (CS.section === 'volunteers') renderVolunteers();
 }
 
@@ -266,6 +267,7 @@ function sectionHtml(s) {
   if (s === 'waitlist') return waitlistPanel(d);
   if (s === 'volunteers') return volunteersPanel(d);
   if (s === 'players') return playersPanel(d);
+  if (s === 'inline') return inLinePanel(d);
   return `<div class="panel"><div class="hd"><h2>Orders</h2><div class="row">
       <select id="ordFilter" style="width:auto" aria-label="Show">${[['paid', 'Paid'], ['unsynced', 'Paid, not in SportsEngine'], ['waitlisted', 'Waitlist'], ['pending', 'Checkout in progress'], ['refunded', 'Refunded'], ['cancelled', 'Abandoned'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${CS.filter === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <a class="btn" href="${esc(CA('/export.csv?unsynced=1'))}">Export new for SportsEngine</a><a class="linkbtn" href="${esc(CA('/export.csv'))}">Export all</a></div></div>
@@ -328,8 +330,18 @@ function playersPanel(d) {
       <input type="search" data-pf="q" placeholder="Search player or family" value="${esc(CS.pf.q)}" aria-label="Search players">
       <select data-pf="div" aria-label="Division"><option value="">All divisions</option>${d.offerings.map((o) => `<option value="${esc(o.id)}" ${CS.pf.div === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
       <select data-pf="show" aria-label="Show">${PL_SHOW.filter(([k]) => spring || !['returners', 'all'].includes(k)).map(([k, l]) => `<option value="${k}" ${CS.pf.show === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select data-pf="sort" aria-label="Order"><option value="">By division</option><option value="old" ${CS.pf.sort === 'old' ? 'selected' : ''}>Sign-up order (first to last)</option><option value="new" ${CS.pf.sort === 'new' ? 'selected' : ''}>Newest sign-ups first</option></select>
       <select data-pf="who" aria-label="New or returning"><option value="">New &amp; returning</option><option value="new" ${CS.pf.who === 'new' ? 'selected' : ''}>New only</option><option value="returning" ${CS.pf.who === 'returning' ? 'selected' : ''}>Returning only</option></select>
       <span class="sub" id="plCount"></span></div>
+    <div class="scroll"><table class="kt plt" id="plTable"></table></div></div></div>`;
+}
+/* In line: everyone waiting for a spot, by division and line position — one click from Sign-ups. */
+const inLine = (p) => ['waitlisted', 'offered', 'expired', 'held'].includes(p.status) || p.hold === 'waitlist';
+function inLinePanel(d) {
+  const ps = d.roster.players.filter(inLine), divs = d.offerings.filter((o) => ps.some((p) => p.offering_id === o.id));
+  return `<div class="panel"><div class="hd"><h2>In line</h2><span class="sub">Players waiting for a spot, in line order · forecast and settings under Setup → ${d.campaign.kind === 'spring' ? 'Waiting line' : 'Waitlist'}</span></div><div class="bd">
+    ${ps.length ? `<div class="row volchips">${[['', `All ${ps.length}`], ...divs.map((o) => [o.id, `${o.name} ${ps.filter((p) => p.offering_id === o.id).length}`])].map(([id, l]) => `<button class="chip ${CS.pf.div === id ? 'on' : ''}" data-ldiv="${esc(id)}">${esc(l)}</button>`).join('')}</div>` : ''}
+    <div class="row plfilters"><input type="search" data-pf="q" placeholder="Search player or family" value="${esc(CS.pf.q)}" aria-label="Search players"><span class="sub" id="plCount"></span></div>
     <div class="scroll"><table class="kt plt" id="plTable"></table></div></div></div>`;
 }
 /* Two quiet lines per cell: what it is (a status dot + plain text), then the detail in muted type. */
@@ -354,7 +366,7 @@ function payCell(p) {
   }
 }
 function shownPlayers() {
-  const d = CS.data, f = CS.pf, q = f.q.trim().toLowerCase();
+  const d = CS.data, line = CS.section === 'inline', f = line ? { ...CS.pf, show: 'line', who: '', sort: '' } : CS.pf, q = f.q.trim().toLowerCase();
   const rets = d.roster.returners.map((x) => ({ ...x, est: x.status, id: `r:${x.kid_id}`, status: 'returner', returning: true, program: d.offerings.find((o) => o.id === x.offering_id)?.name ?? x.division, family: x.contact, pay: { state: 'none' } }));
   const pool = f.show === 'returners' ? rets : f.show === 'all' ? [...d.roster.players, ...rets] : d.roster.players;
   return pool.filter((p) => {
@@ -362,12 +374,13 @@ function shownPlayers() {
     if (f.who === 'new' && p.returning) return false;
     if (f.who === 'returning' && !p.returning) return false;
     if (f.show === 'registered' && (p.status !== 'registered' || p.hold)) return false;
-    if (f.show === 'line' && !['waitlisted', 'offered', 'expired', 'held'].includes(p.status) && p.hold !== 'waitlist') return false;
+    if (f.show === 'line' && !inLine(p)) return false;
     if (f.show === 'checkout' && p.status !== 'pending') return false;
     if (f.show === 'owes' && !['owes', 'plan_late', 'plan_failed'].includes(p.pay.state)) return false;
     if (q && !`${p.name} ${p.family} ${p.email} ${p.phone}`.toLowerCase().includes(q)) return false;
     return true;
-  }).sort((a, b) => a.program.localeCompare(b.program) || (a.status === 'returner') - (b.status === 'returner') || (a.line_pos ?? 0) - (b.line_pos ?? 0) || a.name.localeCompare(b.name));
+  }).sort(f.sort ? (a, b) => (f.sort === 'new' ? -1 : 1) * ((a.signed_up || '9').localeCompare(b.signed_up || '9') || a.name.localeCompare(b.name))
+    : (a, b) => a.program.localeCompare(b.program) || (a.status === 'returner') - (b.status === 'returner') || (a.line_pos ?? 0) - (b.line_pos ?? 0) || (a.signed_up || '').localeCompare(b.signed_up || '') || a.name.localeCompare(b.name));
 }
 function renderPlayers() {
   const el = $('plTable'); if (!el) return;
@@ -393,14 +406,16 @@ function renderPlayers() {
     const sub = p.status === 'returner' ? (PL_INTENT[p.intent] || (p.est === 'Need to contact' ? 'Need to contact' : 'Hasn’t responded yet')) : p.status === 'offered' ? `Pay by ${when(p.offer_expires_at)}` : p.hold === 'waitlist' ? (p.pay.state?.startsWith('plan') ? 'Plan payments paused' : 'Spot held by their payment') : p.hold === 'not_placed' ? `Refunded ${dollars(p.refunded)}` : p.status === 'registered' && p.in_se ? 'In SportsEngine' : '';
     return two(st(c, `${l}${extra}`), [sub && esc(sub), p.error && `<span class="err-text">${esc(p.error)}</span>`].filter(Boolean).join('<br>'));
   };
-  el.innerHTML = '<tr><th>Player</th><th>Division</th><th>Registration</th><th>Payment</th><th>Family</th><th>Signed up</th><th></th></tr>'
-    + (ps.length ? ps.map((p) => `<tr class="${p.status === 'returner' ? 'pending-ret' : ''}">
+  const chrono = CS.section !== 'inline' && !!CS.pf.sort, n = ps.length;
+  el.classList.toggle('chrono', chrono);
+  el.innerHTML = `<tr>${chrono ? '<th class="num" title="Order they signed up in">#</th>' : ''}<th>Player</th><th>Division</th><th>Registration</th><th>Payment</th><th>Family</th><th>Signed up</th><th></th></tr>`
+    + (ps.length ? ps.map((p, i) => `<tr class="${p.status === 'returner' ? 'pending-ret' : ''}">${chrono ? `<td class="num sub">${CS.pf.sort === 'new' ? n - i : i + 1}</td>` : ''}
       <td>${two(`<button class="linkbtn plname" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.name)}</button>`, `${p.returning ? 'Returning' : 'New'}${p.prior ? ` · ${esc(p.prior)}` : ''}`)}</td>
       <td>${esc(p.program)}</td><td>${reg(p)}</td><td>${payCell(p)}</td>
       <td>${two(esc(p.family || '—') + roleBadges(CS.data.orders.find((o) => o.id === p.order_id)), [p.phone, p.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>'))}</td>
-      <td class="c2" style="white-space:nowrap" title="${esc(when(p.signed_up))}">${p.signed_up ? esc(when(p.signed_up).replace(/,? \d+:\d+ [AP]M$/, '')) : ''}</td>
+      <td class="c2" style="white-space:nowrap" title="${esc(when(p.signed_up))}">${p.signed_up ? esc(chrono ? when(p.signed_up) : when(p.signed_up).replace(/,? \d+:\d+ [AP]M$/, '')) : ''}</td>
       <td style="white-space:nowrap">${actions(p)}</td></tr>`).join('')
-      : `<tr><td colspan="7" class="note">${CS.pf.show === 'returners' ? 'Every returner we’re holding a seat for has registered.' : 'No players match.'}</td></tr>`);
+      : `<tr><td colspan="${chrono ? 8 : 7}" class="note">${CS.section === 'inline' ? 'Nobody is in line.' : CS.pf.show === 'returners' ? 'Every returner we’re holding a seat for has registered.' : 'No players match.'}</td></tr>`);
 }
 
 /* Test (sandbox) or live payments, for every new checkout. Orders already made keep their own account. */
@@ -911,11 +926,12 @@ $('campEditor').addEventListener('click', async (e) => {
     document.querySelectorAll('.secnav [data-sec]').forEach((b) => b.setAttribute('aria-selected', b.dataset.sec === sec));
     $('regSection').innerHTML = sectionHtml(sec);
     if (sec === 'orders') renderOrders();
-    if (sec === 'players') renderPlayers();
+    if (sec === 'players' || sec === 'inline') renderPlayers();
     if (sec === 'volunteers') renderVolunteers();
     syncUrl();
     return;
   }
+  if (t.dataset.ldiv !== undefined) { CS.pf.div = t.dataset.ldiv; $('regSection').innerHTML = sectionHtml('inline'); return renderPlayers(); }
   if (t.dataset.vrole !== undefined) { CS.vf.role = t.dataset.vrole; $('regSection').innerHTML = sectionHtml('volunteers'); return renderVolunteers(); }
   const a = t.dataset.act, id = t.dataset.id, d = CS.data;
   if (a === 'volcsv') return volunteersCsv();

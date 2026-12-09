@@ -8,6 +8,8 @@
 const SCH = { idx: null, div: null, data: null, view: 'cal', busy: false, drag: null, wk: null, week: null };
 /* The division picker's first choice: every field, every division, one week at a time. */
 const WEEK = '__week';
+/* …and the season at a glance: every division's totals, dates, Sundays and big days. */
+const SUMMARY = '__summary';
 try { SCH.view = localStorage.getItem('sched-view') || 'cal'; SCH.div = localStorage.getItem('sched-div'); } catch { /* private mode */ }
 
 const SK = { league: 'League', r16: 'Round of 16', qf: 'Quarterfinal', sf: 'Semifinal', final: 'Final' };
@@ -30,7 +32,14 @@ async function loadSchedule(keepPlan) {
     SCH.idx = await call('GET', `/api/admin/schedule?season=${encodeURIComponent(S.sid)}`);
     const divs = SCH.idx.divisions;
     // A link to /schedule/<division> picks that division (once).
-    if (S.deep?.schedDiv) { const m = divs.find((d) => d.key === S.deep.schedDiv || d.id === S.deep.schedDiv); if (m) SCH.div = m.id; else if (S.deep.schedDiv === 'week') SCH.div = WEEK; S.deep.schedDiv = null; }
+    if (S.deep?.schedDiv) { const m = divs.find((d) => d.key === S.deep.schedDiv || d.id === S.deep.schedDiv); if (m) SCH.div = m.id; else if (S.deep.schedDiv === 'week') SCH.div = WEEK; else if (S.deep.schedDiv === 'summary') SCH.div = SUMMARY; S.deep.schedDiv = null; }
+    if (SCH.div === SUMMARY) {
+      SCH.data = null;
+      SCH.sum = await call('GET', `/api/admin/schedule/summary?season=${encodeURIComponent(S.sid)}`);
+      if (!keepPlan || S.tab === 'schedule') renderSchedule();
+      if (S.tab === 'schedule') syncUrl();
+      return;
+    }
     if (SCH.div === WEEK) {
       SCH.data = null;
       SCH.wk = await call('GET', `/api/admin/schedule/week?season=${encodeURIComponent(S.sid)}`);
@@ -48,9 +57,10 @@ async function loadSchedule(keepPlan) {
 
 function renderSchedule() {
   const idx = SCH.idx; if (!idx) { $('schBody').innerHTML = '<p class="note">Loading…</p>'; return; }
-  $('schDiv').innerHTML = `<option value="${WEEK}" ${SCH.div === WEEK ? 'selected' : ''}>All fields — weekly plan</option><optgroup label="Division">`
+  $('schDiv').innerHTML = `<option value="${SUMMARY}" ${SCH.div === SUMMARY ? 'selected' : ''}>Season summary</option><option value="${WEEK}" ${SCH.div === WEEK ? 'selected' : ''}>All fields — weekly plan</option><optgroup label="Division">`
     + idx.divisions.map((d) => `<option value="${esc(d.id)}" ${d.id === SCH.div ? 'selected' : ''}>${esc(d.name)}${d.plan ? '' : ' — no schedule yet'}</option>`).join('') + '</optgroup>';
   if (SCH.div === WEEK) { $('schCsv').hidden = true; $('schSettings').hidden = true; renderWeekPlan(); return; }
+  if (SCH.div === SUMMARY) { $('schCsv').hidden = true; $('schSettings').hidden = true; renderSummary(); return; }
   const sd = SCH.data;
   $('schCsv').hidden = !sd;
   if (sd) $('schCsv').href = `/api/admin/schedule/${encodeURIComponent(sd.plan.id)}/games.csv`;
@@ -84,6 +94,42 @@ function renderSchedule() {
     </div>
     ${SCH.view === 'list' ? schList(sd) : schCalendar(sd)}`;
   bindSchedule();
+}
+
+/* ---------- season summary: one row per division ---------- */
+function renderSummary() {
+  const sm = SCH.sum; if (!sm) { $('schBody').innerHTML = '<p class="note">Loading…</p>'; return; }
+  const ds = sm.divisions, on = ds.filter((d) => d.scheduled);
+  const tot = (f) => on.reduce((a, d) => a + f(d), 0);
+  const perTeam = (d) => d.per_team.extra ? `${d.per_team.base}<span class="sub"> · ${d.per_team.extra} teams get ${d.per_team.base + 1}</span>` : `${d.per_team.base}`;
+  const vsTarget = (d) => d.league === d.league_target ? `${d.league}` : `${d.league} <span class="${d.league > d.league_target ? 'sub' : 'err-text'}">(target ${d.league_target})</span>`;
+  const bigCell = (d, b) => {
+    const x = d.days.find((y) => y.key === b.key); if (!x) return '<td>—</td>';
+    const where = [x.sat && `${x.sat} Sat`, x.sun && `${x.sun} Sun`].filter(Boolean).join(' + ') || 'no games';
+    return `<td><span class="st ${x.all ? 'ok' : 'warn'}">${x.all ? '✓ Every team' : `${Math.min(d.teams, (x.sat + x.sun) * 2)} of ${d.teams} teams`}</span><div class="c2">${where}</div></td>`;
+  };
+  const sun = (d) => d.sundays.games ? `<b>${d.sundays.games}</b><div class="c2">${[d.sundays.league && `${d.sundays.league} league`, d.sundays.playoff && `${d.sundays.playoff} playoff`].filter(Boolean).join(' · ')}<br>${d.sundays.dates.map((x) => sDate(x)).join(', ')}</div>` : '<span class="sub">None</span>';
+  const po = (d) => d.playoff_teams ? `${d.playoff_teams} teams · ${d.playoff_games} games${d.playoff_games !== d.playoff_target ? ` <span class="err-text">(need ${d.playoff_target})</span>` : ''}<div class="c2">${d.playoffs_start ? `${sDay(d.playoffs_start)} – ${d.final ? sDay(d.final) : '?'}` : 'Not scheduled'}</div>` : '<span class="sub">None</span>';
+  $('schBody').innerHTML = `
+    <div class="fintiles schtiles">
+      <div class="fintile"><span>Teams</span><b>${tot((d) => d.teams)}</b><small>${on.length} divisions scheduled</small></div>
+      <div class="fintile"><span>League games</span><b>${tot((d) => d.league)}</b><small>+ ${tot((d) => d.playoff_games)} playoff games</small></div>
+      <div class="fintile"><span>Sunday games</span><b>${tot((d) => d.sundays.games)}</b><small>${on.filter((d) => d.sundays.games).map((d) => `${shortDiv(d.name)} ${d.sundays.games}`).join(' · ') || 'None'}</small></div>
+      ${sm.big_days.map((b) => `<div class="fintile ${on.every((d) => d.days.find((y) => y.key === b.key)?.all) ? 'done' : 'alert'}"><span>${esc(b.label)}</span><b>${sDate(b.date)}</b><small>${on.every((d) => d.days.find((y) => y.key === b.key)?.all) ? 'Every team plays that weekend' : `${on.filter((d) => !d.days.find((y) => y.key === b.key)?.all).map((d) => shortDiv(d.name)).join(', ')} not every team`}</small></div>`).join('')}
+    </div>
+    <div class="panel"><div class="hd"><h2>Season summary</h2><span class="sub">Every division at a glance — click a division to open its schedule</span></div><div class="bd">
+      <div class="scroll"><table class="kt sumt">
+        <tr><th>Division</th><th class="num">Teams</th><th>Games per team</th><th class="num">League games</th><th>First game</th><th>Last league game</th><th>Playoffs</th><th>Sundays</th>${sm.big_days.map((b) => `<th>${esc(b.label)}<div class="sub">${sDay(b.date)} weekend</div></th>`).join('')}</tr>
+        ${ds.map((d) => d.scheduled ? `<tr>
+          <td><button class="linkbtn" data-sumdiv="${esc(d.id)}">${esc(d.name)}</button>${d.issues ? `<div class="c2">${d.issues} flagged</div>` : ''}</td>
+          <td class="num">${d.teams}</td><td>${perTeam(d)}<div class="c2">target ${d.games_per_team}</div></td><td class="num">${vsTarget(d)}</td>
+          <td>${d.first ? sDay(d.first) : '—'}</td><td>${d.last_league ? sDay(d.last_league) : '—'}</td><td>${po(d)}</td><td>${sun(d)}</td>
+          ${sm.big_days.map((b) => bigCell(d, b)).join('')}</tr>`
+          : `<tr><td>${esc(d.name)}</td><td class="num">${d.teams}</td><td colspan="${6 + sm.big_days.length}" class="sub">No schedule yet</td></tr>`).join('')}
+      </table></div>
+      <p class="note">Games per team: each league game counts for both teams. “Big days” are the dates noted Opening Day or Super Saturday on the schedule; a division whose teams play the next day (Sunday) counts as playing that weekend.</p>
+    </div></div>`;
+  $('schBody').querySelectorAll('[data-sumdiv]').forEach((b) => (b.onclick = () => { SCH.div = b.dataset.sumdiv; try { localStorage.setItem('sched-div', SCH.div); } catch { /* */ } loadSchedule(); }));
 }
 
 /* ---------- weekly plan: every field across every division, one week ---------- */

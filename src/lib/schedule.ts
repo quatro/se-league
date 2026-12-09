@@ -353,3 +353,42 @@ export function scheduleCsv(id: string) {
 }
 
 const fmt = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+/**
+ * The season at a glance, one row per division: teams, games per team, first and last games, playoffs,
+ * Sunday games, and whether every team plays on the league's big days (days noted "Opening Day" or
+ * "Super Saturday" on any division's schedule; a Saturday's following Sunday counts as the same weekend).
+ */
+export function seasonSummary(seasonId: string) {
+  const divs = db.prepare('SELECT id, key, name, teams, sort FROM divisions WHERE season_id = ? ORDER BY sort, name').all(seasonId) as { id: string; key: string; name: string; teams: number; sort: number }[]
+  const plans = db.prepare('SELECT * FROM sched_plans WHERE season_id = ?').all(seasonId) as Plan[]
+  const notes = db.prepare(`SELECT DISTINCT d.date, d.label FROM sched_days d JOIN sched_plans p ON p.id = d.plan_id WHERE p.season_id = ? AND d.kind = 'note'`).all(seasonId) as { date: string; label: string }[]
+  const big: { key: string; label: string; date: string }[] = []
+  for (const [key, label, re] of [['opening', 'Opening Day', /opening day/i], ['super', 'Super Saturday', /super saturday/i]] as const) {
+    const ds = notes.filter((n) => re.test(n.label)).map((n) => n.date).sort()
+    if (ds[0]) big.push({ key, label, date: ds.find((x) => dow(x) === 6) ?? ds[0] })
+  }
+  const nextDay = (d: string) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10) }
+  const rows = divs.map((d) => {
+    const p = plans.find((x) => x.division_id === d.id)
+    if (!p) return { id: d.id, name: d.name, teams: d.teams, scheduled: false as const }
+    const s = schedulePlan(p.id)
+    const league = s.slots.filter((x) => x.kind === 'league'), po = s.slots.filter((x) => x.kind !== 'league')
+    // League games shared out: every team gets `base`, and `extra` teams get one more.
+    const teamGames = league.length * 2, base = d.teams ? Math.floor(teamGames / d.teams) : 0, extra = d.teams ? teamGames - base * d.teams : 0
+    const sundays = s.slots.filter((x) => dow(x.date) === 0)
+    const days = big.map((b) => {
+      const sat = s.slots.filter((x) => x.date === b.date).length, sun = s.slots.filter((x) => x.date === nextDay(b.date)).length
+      return { key: b.key, sat, sun, need: Math.ceil(d.teams / 2), all: sat + sun >= Math.ceil(d.teams / 2) }
+    })
+    return {
+      id: d.id, name: d.name, teams: d.teams, scheduled: true as const, games_per_team: p.games_per_team,
+      league: league.length, league_target: s.targets.league, per_team: { base, extra },
+      first: league[0]?.date ?? s.slots[0]?.date ?? null, last_league: league.at(-1)?.date ?? null,
+      playoff_teams: p.playoff_teams, playoff_games: po.length, playoff_target: s.targets.playoffs, playoffs_start: po[0]?.date ?? null, final: s.summary.final,
+      sundays: { games: sundays.length, league: sundays.filter((x) => x.kind === 'league').length, playoff: sundays.filter((x) => x.kind !== 'league').length, dates: [...new Set(sundays.map((x) => x.date))] },
+      days, issues: s.summary.issues,
+    }
+  })
+  return { season: seasonId, big_days: big, divisions: rows }
+}

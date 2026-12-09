@@ -344,6 +344,11 @@ admin.post('/interest/remind', wrap(async (req) => {
 admin.get('/texts', wrap((req) => O.textReplies(z.string().parse(req.query.season))))
 admin.post('/texts/read', wrap((req) => { O.markRepliesRead(z.object({ ids: z.array(z.number().int()).max(500) }).parse(req.body).ids); return { ok: true } }))
 api.get('/api/admin/outreach/:id/export.csv', requireAdmin, wrap((req, res) => sendCsv(res, 'outreach.csv', O.exportOutreach(p(req, 'id')))))
+// Payment-plan price lock for one returner this season (keeps the starting per-player minimum after it steps up).
+admin.put('/kids/:id/plan-lock', wrap((req) => {
+  const b = z.object({ season: z.string().max(40), on: z.boolean() }).parse(req.body)
+  return L.setPlanLock(b.season, p(req, 'id'), b.on, actor(req))
+}))
 admin.patch('/kids/:id', wrap((req) => {
   const b = z.object({ name: z.string().min(1).max(120).optional(), birthdate: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.null()]).optional(),
     notes: z.string().max(4000).optional() }).parse(req.body)
@@ -466,6 +471,7 @@ const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const hm = z.string().regex(/^\d{2}:\d{2}$/)
 admin.get('/schedule', wrap((req) => SC.scheduleIndex(String(req.query.season ?? ''))))
 admin.get('/schedule/week', wrap((req) => SC.seasonGames(String(req.query.season ?? ''))))
+admin.get('/schedule/summary', wrap((req) => SC.seasonSummary(String(req.query.season ?? ''))))
 admin.post('/schedule', wrap((req) => {
   const b = z.object({ season: z.string(), division: z.string(), games_per_team: z.number().int().min(1).max(60), playoff_teams: z.number().int().min(0).max(16), resource_id: z.string() }).parse(req.body)
   return SC.createPlan(b.season, b.division, b, actor(req))

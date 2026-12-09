@@ -500,6 +500,14 @@ export function seasonState(seasonId: string, isAdmin: boolean) {
 }
 
 /** Every season a kid has played or been enrolled in, oldest first. */
+export function setPlanLock(seasonId: string, kidId: string, on: boolean, actorEmail: string) {
+  const r = db.prepare('UPDATE enrollments SET plan_lock = ? WHERE season_id = ? AND kid_id = ?').run(on ? 1 : 0, seasonId, kidId)
+  if (!r.changes) throw new UserError('This kid isn’t in that season')
+  audit(actorEmail, 'note', seasonId, kidId, { note: on ? 'Keeps the starting payment-plan minimum' : 'Payment-plan minimum lock removed' })
+  changed()
+  return { ok: true, message: on ? 'They’ll keep the starting payment-plan minimum' : 'Lock removed' }
+}
+
 export function kidHistory(kidId: string) {
   const k = kid(kidId)
   if (!k) throw new UserError('Unknown kid')
@@ -510,7 +518,7 @@ export function kidHistory(kidId: string) {
   return {
     kid: k,
     seasons: rows.map((r) => ({
-      season: r.season_id, year: r.year, division: r.division_name, team: r.team_name, status: r.status, returner: !!r.returner,
+      season: r.season_id, year: r.year, division: r.division_name, team: r.team_name, status: r.status, returner: !!r.returner, plan_lock: !!(r as { plan_lock?: number }).plan_lock,
       how: r.picked_in ? `Drafted · round ${r.pick_round}, pick #${r.pick_n}` : r.returning_team_id && r.team_id ? 'Returned to team' : r.eff_team_id ? 'Placed on team' : r.returner ? 'Returning' : 'New',
       record: r.wins != null && r.losses != null ? `${r.wins}–${r.losses}${r.ties ? `–${r.ties}` : ''}` : null,
       age: ageIn(season(r.season_id)!, k.birthdate, r.age),

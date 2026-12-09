@@ -330,7 +330,7 @@ async function showKid(kidId) {
     <div class="row"><input type="text" id="kcName" placeholder="Parent name" style="flex:1" aria-label="Parent name"><input type="email" id="kcEmail" placeholder="Email" style="flex:1" aria-label="Email"><input type="tel" id="kcPhone" placeholder="Phone" style="width:130px" aria-label="Phone"><button class="btn" type="button" id="kcAdd">Add contact</button></div>
     <h3>Seasons</h3>
     <table class="hist"><tr><th>Season</th><th>Age</th><th>Division</th><th>Team</th><th>Record</th><th>How</th><th>Status</th></tr>
-    ${h.seasons.map((s) => `<tr><td>${s.year}</td><td>${esc(s.age ?? '')}</td><td>${esc(s.division || '—')}</td><td>${esc(s.team || '—')}</td><td>${esc(s.record || '')}</td><td>${esc(s.how)}</td><td><i class="dot ${dotCls(s.status)}"></i> ${esc(s.status)}</td></tr>`).join('')}</table>
+    ${h.seasons.map((s) => `<tr><td>${s.year}</td><td>${esc(s.age ?? '')}</td><td>${esc(s.division || '—')}</td><td>${esc(s.team || '—')}</td><td>${esc(s.record || '')}</td><td>${esc(s.how)}</td><td><i class="dot ${dotCls(s.status)}"></i> ${esc(s.status)}${s.status === 'Anticipated' || s.plan_lock ? `<label class="sub planlock" title="When the payment-plan minimum steps up (e.g. $50 → $100 on Jan 1), this player still pays the starting amount — for families who can’t register until later"><input type="checkbox" data-planlock="${esc(s.season)}" ${s.plan_lock ? 'checked' : ''}> Keep starting plan minimum</label>` : ''}</td></tr>`).join('')}</table>
     ${h.registrations.length ? `<h3>Registrations</h3><table class="kt">${h.registrations.map((r) => `<tr><td>${esc(r.received_at)}</td><td>${esc(r.season_id || '')}</td><td>${esc(r.program || '')}</td><td>${esc(r.outcome)}</td><td>${esc(r.note)}</td></tr>`).join('')}</table>` : ''}
     <h3>History</h3>${h.audit.length ? `<table class="kt atab"><tr><th>When</th><th>What happened</th><th>Who</th></tr>${h.audit.map((a) => `<tr><td class="awhen">${auditWhen(a.at)}</td><td>${auditWhat(a)}${a.season_id ? `<div class="sub">${esc(a.season_id)} season</div>` : ''}</td><td class="sub awho">${esc(a.actor)}</td></tr>`).join('')}</table>` : '<p class="note">No changes recorded.</p>'}
     <div class="row"><span class="spacer"></span><button class="btn" data-close>Close</button></div></form>`, (d) => {
@@ -338,6 +338,9 @@ async function showKid(kidId) {
       const v = (id) => d.querySelector(id).value.trim();
       if (await act('POST', `/api/admin/kids/${encodeURIComponent(kidId)}/contacts`, { name: v('#kcName'), email: v('#kcEmail'), phone: v('#kcPhone') })) { d.close(); showKid(kidId); }
     };
+    d.querySelectorAll('[data-planlock]').forEach((c) => (c.onchange = async () => {
+      if (!await act('PUT', `/api/admin/kids/${encodeURIComponent(kidId)}/plan-lock`, { season: c.dataset.planlock, on: c.checked })) c.checked = !c.checked;
+    }));
     d.querySelectorAll('[data-delcontact]').forEach((b) => (b.onclick = async () => {
       if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Remove?'; return; }
       if (await act('DELETE', `/api/admin/contacts/${encodeURIComponent(b.dataset.delcontact)}`, undefined, 'Removed')) { d.close(); showKid(kidId); }
@@ -984,7 +987,7 @@ function applyRoute(r) {
 }
 function routeUrl() {
   let p = TAB_PATH[S.tab] || 'seats';
-  if (S.tab === 'schedule') { if (SCH.div === WEEK) p += '/week'; else { const d = SCH.idx?.divisions.find((x) => x.id === SCH.div); if (d?.key) p += `/${encodeURIComponent(d.key)}`; } }
+  if (S.tab === 'schedule') { if (SCH.div === WEEK) p += '/week'; else if (SCH.div === SUMMARY) p += '/summary'; else { const d = SCH.idx?.divisions.find((x) => x.id === SCH.div); if (d?.key) p += `/${encodeURIComponent(d.key)}`; } }
   if (S.tab === 'campaigns') { const c = CS.list.find((x) => x.id === CS.id); if (c?.slug) p += `/${encodeURIComponent(c.slug)}/${SEC_PATH[CS.section] || CS.section}`; }
   if (S.tab === 'finance' && FS.pane && FS.pane !== 'overview') p += `/${FS.pane}`;
   if (S.tab === 'settings' && S.setPane && S.setPane !== 'general') p += `/${S.setPane}`;

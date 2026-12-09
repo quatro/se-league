@@ -226,6 +226,14 @@ export function publicCampaign(slugStr: string, preview = false) {
  * birthdate, so for those the age has to fit what they played. The family
  * confirms which one it is, or says it's a new player.
  */
+/** A returner the league lets keep the starting plan minimum ($50) after it steps up — set on the kid's enrollment. */
+export function planLocked(c: Pick<Campaign, 'season_id'>, kidId: string | null | undefined): boolean {
+  if (!c.season_id || !kidId || kidId === 'new') return false
+  return !!(db.prepare('SELECT plan_lock FROM enrollments WHERE season_id = ? AND kid_id = ?').get(c.season_id, kidId) as { plan_lock: number } | undefined)?.plan_lock
+}
+/** The per-player minimum today for this player: the locked starting amount, or the campaign's current step. */
+const downFor = (c: Campaign, kidId: string | null | undefined) => (planLocked(c, kidId) ? c.plan_down_cents : downPerPlayer(c))
+
 export function returningMatches(c: Campaign, first: string, last: string, dob: string) {
   const s = ageSeason(c)
   const prior = db.prepare('SELECT * FROM seasons WHERE year = ?').get(s.year - 1) as Season | undefined
@@ -246,6 +254,7 @@ export function returningMatches(c: Campaign, first: string, last: string, dob: 
     // The program where a seat is already held for them: full or not, they register and pay there.
     seatOfferingId: offerings(c.id).find((o) => o.active && holdsSeatIn(c, r.id, o))?.id ?? null,
     tryoutTeam: tryoutTeam(c, r.id), groupCase: groupCase(c, r.id), dobDiffers: false, gender: r.gender || '',
+    ...(c.plan_down_cents && planLocked(c, r.id) ? { downCents: c.plan_down_cents } : {}),
   })
   // 1. Exact: the full name, and the birthdate (or, with none on file, an age that fits).
   const exact = rows.filter((r) => r.name_key === fullKey).filter((r) => {
@@ -682,7 +691,7 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
     const days = c.plan_down_cents ? downPayDays(c.plan_final_date) : payDays(c.plan_installments, c.plan_final_date)
     if (inp.payDay && !days.includes(inp.payDay)) throw new UserError('That payment day doesn’t fit this plan — please pick an earlier day of the month')
     // Down-payment plans: at least plan_down_cents per player being charged today (3 kids × $50 = $150).
-    const minDown = downPerPlayer(c) * out.filter((p) => pays(p) && cost(p) > 0).length
+    const minDown = out.filter((p) => pays(p) && cost(p) > 0).reduce((a, p) => a + downFor(c, p.returning), 0)
     if (c.plan_down_cents && inp.downCents != null && inp.downCents < minDown) throw new UserError(`The payment plan needs at least ${'$' + (minDown / 100).toFixed(minDown % 100 ? 2 : 0)} today`)
     if (c.plan_down_cents && inp.downCents != null && inp.downCents >= total) throw new UserError('That pays the whole amount — choose “Pay in full” instead')
     // Down-payment campaigns offer two plans: the suggested 3 payments (a third today), or just the per-player minimum today.

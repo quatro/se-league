@@ -1363,3 +1363,15 @@ tr.txunread td b{font-weight:800}
 .volchips{gap:6px;flex-wrap:wrap;margin:4px 0 10px}
 .volchips .chip{cursor:pointer}.volchips .chip.on{background:var(--blue);color:#fff;border-color:var(--blue)}
 .volnote{max-width:38em;font-size:.82rem}
+
+/* schedule: season summary */
+.sumt td,.sumt th{vertical-align:top;padding:8px 8px}
+.sumt th .sub{text-transform:none;letter-spacing:0;font-weight:400}
+
+.planlock{display:flex;gap:4px;align-items:center;margin-top:2px;font-weight:400}
+
+/* players in sign-up order: a narrow # column first, the rest shift one over */
+.plt.chrono td:first-child{min-width:0;width:1%;white-space:nowrap}
+.plt.chrono td:nth-child(5){min-width:180px}
+.plt.chrono td:nth-child(6){min-width:190px}
+@media (min-width:701px){.plt.chrono td:first-child{min-width:0}.plt.chrono td:nth-child(2){min-width:200px}}

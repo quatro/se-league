@@ -698,8 +698,10 @@ function downSchedule(total) {
   return [{ due: p.today, cents: down }, ...dates.map((due, i) => ({ due, cents: base + (i === 0 ? rest - base * dates.length : 0) }))];
 }
 /** The least they can pay today on the minimum plan: the per-player amount × players charged today (3 kids × $50 = $150). */
-const downFor = () => (C.plan?.downCents || 0) * Math.max(1, lastPayers);
-let lastPayers = 1;
+const downFor = () => lastDown || (C.plan?.downCents || 0) * Math.max(1, lastPayers);
+let lastPayers = 1, lastDown = 0, lastLocked = 0;
+/* A returner the league lets keep the starting minimum (families registering late on assistance). */
+const downOf = (sec) => (isReturner(sec) && matchOf(sec)?.downCents) || C.plan?.downCents || 0;
 /* The suggested plan (src/lib/plans.ts thirdsSchedule): a third today, two more a month apart on their day;
    if two months don't fit, spaced evenly to the final date (the server's planSchedule with 3 payments). */
 function thirdsSchedule(total) {
@@ -747,7 +749,7 @@ const shortDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', 
 /* ---------- summary ---------- */
 function renderSummary() {
   const data = readForm(), secs = cards();
-  let total = 0, waiting = 0, later = 0, payers = 0, deposits = 0;
+  let total = 0, waiting = 0, later = 0, payers = 0, deposits = 0, down = 0, locked = 0;
   const blocks = [], names = [];
   data.players.forEach((p, n) => {
     const sec = secs[n], cost = playerCost(sec, p);
@@ -755,7 +757,7 @@ function renderSummary() {
     const name = `${p.firstName} ${p.lastName}`.trim() || `Player ${n + 1}`;
     names.push(p.firstName || `Player ${n + 1}`);
     total += cost.total;
-    if (cost.total > 0 && (!cost.waits || cost.deposit)) payers++;
+    if (cost.total > 0 && (!cost.waits || cost.deposit)) { payers++; down += downOf(sec); if (isReturner(sec) && matchOf(sec)?.downCents) locked++; }
     if (cost.deposit) deposits++;
     later += cost.later || 0;
     if (cost.waits && !cost.deposit) waiting++;
@@ -773,7 +775,7 @@ function renderSummary() {
       : waiting ? `<p class="note">Players in line aren’t charged. If a spot opens, we’ll email you a link to pay for it.</p>` : ''}`;
   $('sumCount').textContent = `${count} player${count === 1 ? '' : 's'}`;
   // Pay in full, or split it (when the league offers a plan for this total).
-  lastPayers = payers;
+  lastPayers = payers; lastDown = down; lastLocked = locked;
   // Joining the waitlist: suggest just the minimum today (they can pay more). Only the first time, so their own choice sticks.
   if (deposits && C.plan?.downCents && !depositDefaulted) { depositDefaulted = true; payPlan = true; planKind = 'down'; }
   const sched = planSchedule(total);
@@ -787,12 +789,12 @@ function renderSummary() {
     const fin = shortDate(C.plan.finalDate);
     const th = dp ? thirdsSchedule(total) : null, dn = dp ? downSchedule(total) : null;
     const when = (xs) => xs.map((x) => `${money(x.cents)} ${shortDate(x.due)}`).join(' · ');
-    const next = C.plan.downNext;
+    const next = lastLocked && lastLocked === payers ? null : C.plan.downNext;
     const html = dp ? (!payPlan
       ? `<p class="planoffer"><button type="button" class="linkbtn" data-plan="open">Prefer to pay over time?</button> <span class="sub">${th ? `3 interest-free payments of about ${money(th[1].cents)}` : `Start with ${money(dn[0].cents)} today`}, paid off by ${fin}.</span></p>`
       : `<legend>Payment plan <span class="sub">· no interest, no fees · paid off by ${fin}</span></legend>
       ${th ? `<label><input type="radio" name="plankind" value="thirds" ${planKind === 'thirds' ? 'checked' : ''}> <span><b>3 payments of ${money(th[1].cents)}</b>${th[0].cents !== th[1].cents ? ` <span class="sub">(${money(th[0].cents)} today)</span>` : ''}<span class="sub">${when(th)}</span></span></label>` : ''}
-      ${dn ? `<label class="planalt"><input type="radio" name="plankind" value="down" ${planKind === 'down' || !th ? 'checked' : ''}> <span>${th ? 'Or ' : ''}just <b>${money(dn[0].cents)} today</b>${payers > 1 ? ` (${money(dp)} per player)` : ''}, then ${dn.length - 1 === 1 ? `${money(dn[1].cents)} on ${shortDate(dn[1].due)}` : `${dn.length - 1} monthly payments of about ${money(dn.at(-1).cents)}`}<span class="sub">${dn.length > 2 ? when(dn.slice(1)) : ''}${next ? `${dn.length > 2 ? ' · ' : ''}Register by ${shortDate(addDaysIso(next.from, -1))} — after that it’s ${money(next.cents)} per player today.` : ''}</span></span></label>` : ''}
+      ${dn ? `<label class="planalt"><input type="radio" name="plankind" value="down" ${planKind === 'down' || !th ? 'checked' : ''}> <span>${th ? 'Or ' : ''}just <b>${money(dn[0].cents)} today</b>${payers > 1 ? ` (${lastDown === dp * payers ? `${money(dp)} per player` : 'your players’ minimums'})` : ''}, then ${dn.length - 1 === 1 ? `${money(dn[1].cents)} on ${shortDate(dn[1].due)}` : `${dn.length - 1} monthly payments of about ${money(dn.at(-1).cents)}`}<span class="sub">${dn.length > 2 ? when(dn.slice(1)) : ''}${next ? `${dn.length > 2 ? ' · ' : ''}Register by ${shortDate(addDaysIso(next.from, -1))} — after that it’s ${money(next.cents)} per player today.` : ''}</span></span></label>` : ''}
       ${C.plan.payDays?.length ? `<label class="payday"><span>Charge my payments on the</span><select id="payDay" aria-label="Day of the month for the later payments">${C.plan.payDays.map((d) => `<option value="${d}" ${d === dayFor() ? 'selected' : ''}>${ordinal(d)}</option>`).join('')}</select><span>of each month</span></label>` : ''}
       <p class="note">Charged automatically to the card you use today; we’ll email a reminder before each payment. <button type="button" class="linkbtn" data-plan="close">Pay in full instead</button></p>`)
       : `<legend>How would you like to pay?</legend>
