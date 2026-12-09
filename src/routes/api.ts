@@ -349,6 +349,20 @@ admin.put('/kids/:id/plan-lock', wrap((req) => {
   const b = z.object({ season: z.string().max(40), on: z.boolean() }).parse(req.body)
   return L.setPlanLock(b.season, p(req, 'id'), b.on, actor(req))
 }))
+// The league sets a returner's answer (from the family's feedback): coming back, not sure, or not coming back (releases their seat).
+admin.post('/kids/:id/intent', wrap((req) => {
+  const b = z.object({ season: z.string().max(40), intent: z.enum(['yes', 'no', 'unsure']) }).parse(req.body)
+  if (!O.applyIntent(b.season, p(req, 'id'), b.intent, actor(req), true)) throw new L.UserError('This player already registered, or isn’t in that season')
+  L.changed()
+  return { ok: true }
+}))
+admin.post('/kids/intent', wrap((req) => {
+  const b = z.object({ season: z.string().max(40), intent: z.enum(['yes', 'no', 'unsure']), kidIds: z.array(z.string().max(40)).min(1).max(500) }).parse(req.body)
+  let n = 0
+  for (const id of b.kidIds) if (O.applyIntent(b.season, id, b.intent, actor(req), true)) n++
+  L.changed()
+  return { ok: true, n }
+}))
 admin.patch('/kids/:id', wrap((req) => {
   const b = z.object({ name: z.string().min(1).max(120).optional(), birthdate: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.null()]).optional(),
     notes: z.string().max(4000).optional() }).parse(req.body)

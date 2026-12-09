@@ -1244,22 +1244,22 @@ function roster(c: Campaign, os: Order[], ps: OrderPlayer[], lines: Line[], offs
     }
   })
   // Returners still expected (spring, tied to a season): who we're holding seats for and haven't heard from.
-  const waiting: { kid_id: string; name: string; division: string; offering_id: string; prior: string; status: string; intent: string; contact: string; email: string; phone: string }[] = []
+  const waiting: { kid_id: string; name: string; division: string; offering_id: string; prior: string; status: string; intent: string; intent_by: string; intent_at: string | null; contact: string; email: string; phone: string }[] = []
   if (c.kind === 'spring' && c.season_id) {
     const divs = new Map<string, string>()
     // Each season division → the program that registers it (its own, else the group's, e.g. Minors → Major/Minor).
     for (const o of offs) if (o.division_id) for (const id of seatDivisions(o)) if (!divs.has(id)) divs.set(id, o.id)
     for (const o of offs) if (o.division_id) divs.set(o.division_id, o.id)
     if (divs.size) {
-      const rows = db.prepare(`SELECT e.kid_id, k.name, d.name division, e.division_id, e.prior, e.status, e.intent FROM enrollments e JOIN kids k ON k.id = e.kid_id JOIN divisions d ON d.id = e.division_id
-        WHERE e.season_id = ? AND e.status IN ('Anticipated','Need to contact') AND e.division_id IN (${[...divs.keys()].map(() => '?').join(',')}) ORDER BY d.sort, k.name`)
-        .all(c.season_id, ...divs.keys()) as { kid_id: string; name: string; division: string; division_id: string; prior: string; status: string; intent: string }[]
+      const rows = db.prepare(`SELECT e.kid_id, k.name, d.name division, e.division_id, e.prior, e.status, e.intent, e.intent_by, e.intent_at FROM enrollments e JOIN kids k ON k.id = e.kid_id JOIN divisions d ON d.id = e.division_id
+        WHERE e.season_id = ? AND k.no_contact = '' AND (e.status IN ('Anticipated','Need to contact') OR (e.status = 'Not returning' AND e.returner = 1)) AND e.division_id IN (${[...divs.keys()].map(() => '?').join(',')}) ORDER BY d.sort, k.name`)
+        .all(c.season_id, ...divs.keys()) as { kid_id: string; name: string; division: string; division_id: string; prior: string; status: string; intent: string; intent_by: string; intent_at: string | null }[]
       const signed = new Set(ps.filter((p) => p.kid_id && p.status !== 'cancelled').map((p) => p.kid_id))
       const ct = db.prepare('SELECT name, email, phone FROM contacts WHERE kid_id = ? ORDER BY created_at LIMIT 1')
       for (const r of rows) {
         if (signed.has(r.kid_id)) continue
         const k = ct.get(r.kid_id) as { name: string; email: string; phone: string } | undefined
-        waiting.push({ kid_id: r.kid_id, name: r.name, division: r.division, offering_id: divs.get(r.division_id)!, prior: r.prior, status: r.status, intent: r.intent, contact: k?.name ?? '', email: k?.email ?? '', phone: k?.phone ?? '' })
+        waiting.push({ kid_id: r.kid_id, name: r.name, division: r.division, offering_id: divs.get(r.division_id)!, prior: r.prior, status: r.status, intent: r.intent, intent_by: r.intent_by ?? '', intent_at: r.intent_at, contact: k?.name ?? '', email: k?.email ?? '', phone: k?.phone ?? '' })
       }
     }
   }

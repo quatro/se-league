@@ -7,7 +7,7 @@
    in a focused dialog, never in a grid of always-open inputs. */
 'use strict';
 
-const CS = { list: [], id: null, data: null, filter: 'paid', busy: false, section: 'details', pf: { q: '', div: '', show: 'signed', who: '', sort: '' } };
+const CS = { list: [], id: null, data: null, filter: 'paid', busy: false, section: 'details', pf: { q: '', div: '', show: 'signed', who: '', sort: '' }, rf: { q: '', div: '', ans: '' }, rsel: new Set() };
 try { CS.section = localStorage.getItem('league-reg-section') || 'players'; } catch { /* private mode */ }
 const dollars = (c) => `$${(c / 100).toFixed(2)}`;
 const cash = (c) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
@@ -144,7 +144,7 @@ function renderCampaigns() {
   const plan = c.plan_installments >= 2 && c.plan_final_date, planWorks = plan && planPreview(sampleTotal(), c.plan_installments, c.plan_final_date);
   // Two kinds of tab: what's happening (sign-ups as they come in) and how the registration is set up.
   // "In line" is the quick list of who's waiting; the waiting line's settings and forecast live under Setup.
-  const LIVE = [['players', 'Players', t.players], ['inline', 'In line', d.roster.players.filter(inLine).length], ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length], ['volunteers', 'Volunteers', volunteerFamilies(d).length]];
+  const LIVE = [['players', 'Players', t.players], ['inline', 'In line', d.roster.players.filter(inLine).length], ...(c.kind === 'spring' && c.season_id ? [['returners', 'Returners not signed up', d.roster.returners.filter((x) => x.status !== 'Not returning').length]] : []), ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length], ['volunteers', 'Volunteers', volunteerFamilies(d).length]];
   const SETUP = [['details', 'Details', ''], ['programs', 'Divisions', progOn], ['fees', 'Fees', iOn], ['questions', 'Questions', qOn], ['plan', 'Payment plan', plan ? (planWorks ? 'On' : '!') : 'Off'], ['waitlist', c.kind === 'spring' ? 'Waiting line' : 'Waitlist', waiting]];
   const SECTIONS = [...LIVE, ...SETUP];
   if (!SECTIONS.some(([k]) => k === CS.section)) CS.section = 'players';
@@ -177,6 +177,7 @@ function renderCampaigns() {
   if (CS.section === 'orders') renderOrders();
   if (CS.section === 'players' || CS.section === 'inline') renderPlayers();
   if (CS.section === 'volunteers') renderVolunteers();
+  if (CS.section === 'returners') renderReturners();
 }
 
 function sectionHtml(s) {
@@ -268,6 +269,7 @@ function sectionHtml(s) {
   if (s === 'volunteers') return volunteersPanel(d);
   if (s === 'players') return playersPanel(d);
   if (s === 'inline') return inLinePanel(d);
+  if (s === 'returners') return returnersPanel(d);
   return `<div class="panel"><div class="hd"><h2>Orders</h2><div class="row">
       <select id="ordFilter" style="width:auto" aria-label="Show">${[['paid', 'Paid'], ['unsynced', 'Paid, not in SportsEngine'], ['waitlisted', 'Waitlist'], ['pending', 'Checkout in progress'], ['refunded', 'Refunded'], ['cancelled', 'Abandoned'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${CS.filter === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <a class="btn" href="${esc(CA('/export.csv?unsynced=1'))}">Export new for SportsEngine</a><a class="linkbtn" href="${esc(CA('/export.csv'))}">Export all</a></div></div>
@@ -315,7 +317,7 @@ function playersPanel(d) {
   const rows = d.offerings.filter((o) => o.reg_mode !== 'closed' || by(o.id).length).map((o) => {
     const ps = by(o.id), reg = ps.filter((p) => p.status === 'registered' && !p.hold);
     return { o, ret: reg.filter((p) => p.returning).length, neu: reg.filter((p) => !p.returning).length, line: ps.filter((p) => ['waitlisted', 'offered', 'expired', 'held'].includes(p.status) || p.hold === 'waitlist').length,
-      out: r.returners.filter((x) => x.offering_id === o.id).length, owes: ps.filter((p) => ['owes', 'plan_late', 'plan_failed'].includes(p.pay.state)).length };
+      out: r.returners.filter((x) => x.offering_id === o.id && x.status !== 'Not returning').length, owes: ps.filter((p) => ['owes', 'plan_late', 'plan_failed'].includes(p.pay.state)).length };
   });
   const sum = (k) => rows.reduce((a, x) => a + x[k], 0);
   const cell = (n, div, show, cls = '') => (n ? `<button class="linkbtn ${cls}" data-pdiv="${esc(div)}" data-pshow="${show}">${n}</button>` : '<span class="sub">0</span>');
@@ -344,6 +346,56 @@ function inLinePanel(d) {
     <div class="row plfilters"><input type="search" data-pf="q" placeholder="Search player or family" value="${esc(CS.pf.q)}" aria-label="Search players"><span class="sub" id="plCount"></span></div>
     <div class="scroll"><table class="kt plt" id="plTable"></table></div></div></div>`;
 }
+/* Returners not signed up: last season's players we're holding seats for, with what the family told us.
+   One click records their answer — "Not coming back" releases the seat for families in line (undo any time). */
+const RET_ANS = [['', 'Everyone'], ['none', 'No answer yet'], ['yes', 'Coming back'], ['unsure', 'Not sure'], ['no', 'Not coming back']];
+const retAns = (x) => (x.status === 'Not returning' ? 'no' : x.intent === 'yes' ? 'yes' : x.intent === 'unsure' ? 'unsure' : 'none');
+const RET_BY = { family: 'Family', coach: 'Coach', league: 'League' };
+function returnersPanel(d) {
+  const all = d.roster.returners, f = CS.rf;
+  const count = (k) => all.filter((x) => (!f.div || x.offering_id === f.div) && (!k || retAns(x) === k)).length;
+  return `<div class="panel"><div class="hd"><h2>Returners not signed up</h2><span class="sub">Last season’s players we’re holding a spot for · record what each family tells you</span></div><div class="bd">
+    <div class="row volchips" role="group" aria-label="Answer">${RET_ANS.map(([k, l]) => `<button class="chip ${f.ans === k ? 'on' : ''}" data-rans="${k}" aria-pressed="${f.ans === k}">${l} <b>${count(k)}</b></button>`).join('')}</div>
+    <div class="row plfilters">
+      <input type="search" data-rf="q" placeholder="Search player or family" value="${esc(f.q)}" aria-label="Search returners">
+      <select data-rf="div" aria-label="Division"><option value="">All divisions</option>${d.offerings.filter((o) => all.some((x) => x.offering_id === o.id)).map((o) => `<option value="${esc(o.id)}" ${f.div === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
+      <span class="sub" id="rtCount"></span></div>
+    ${canEdit() ? `<div class="row retbulk" id="rtBulk" hidden><b id="rtSelN"></b><span class="sub">Mark selected:</span><button class="mini" data-rbulk="yes">Coming back</button><button class="mini" data-rbulk="unsure">Not sure</button><button class="mini" data-rbulk="no">Not coming back</button><button class="linkbtn" data-rbulk="">Clear</button></div>` : ''}
+    <div class="scroll"><table class="kt plt rett" id="rtTable"></table></div>
+    <p class="note"><b>Not coming back</b> releases the spot we were holding, so it can go to a family in line. <b>Coming back</b> and <b>Not sure</b> keep holding it. You can change an answer any time; a family that registers comes off this list.</p></div></div>`;
+}
+function shownReturners() {
+  const f = CS.rf, q = f.q.trim().toLowerCase();
+  return CS.data.roster.returners.filter((x) => (!f.div || x.offering_id === f.div) && (!f.ans || retAns(x) === f.ans)
+    && (!q || `${x.name} ${x.contact} ${x.email} ${x.phone}`.toLowerCase().includes(q)));
+}
+function renderReturners() {
+  const el = $('rtTable'); if (!el) return;
+  const d = CS.data, xs = shownReturners(), sel = CS.rsel, edit = canEdit();
+  for (const id of [...sel]) if (!xs.some((x) => x.kid_id === id)) sel.delete(id);
+  $('rtCount').textContent = `${xs.length} ${xs.length === 1 ? 'player' : 'players'}`;
+  const prog = (x) => d.offerings.find((o) => o.id === x.offering_id)?.name ?? x.division;
+  const ans = (x) => {
+    const a = retAns(x), [cls, l] = { none: ['muted', x.status === 'Need to contact' ? 'Need to contact' : 'No answer yet'], yes: ['ok', 'Coming back'], unsure: ['warn', 'Not sure'], no: ['bad', 'Not coming back'] }[a];
+    const by = x.intent && RET_BY[x.intent_by] ? `${RET_BY[x.intent_by]}${x.intent_at ? ` · ${esc(new Date(x.intent_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }))}` : ''}` : a === 'no' ? 'Not expected back' : '';
+    return two(st(cls, l), by);
+  };
+  const btns = (x) => { const a = retAns(x); return [['yes', 'Yes', 'Coming back'], ['unsure', 'Not sure', 'Not sure yet'], ['no', 'No', 'Not coming back — releases their spot']].map(([k, l, t]) => `<button class="mini ${a === k ? 'on' : ''}" data-rint="${k}" data-kidr="${esc(x.kid_id)}" aria-pressed="${a === k}" title="${t}">${l}</button>`).join(''); };
+  el.innerHTML = `<tr>${edit ? `<th><input type="checkbox" data-rall aria-label="Select all shown" ${xs.length && xs.every((x) => sel.has(x.kid_id)) ? 'checked' : ''}></th>` : ''}<th>Player</th><th>Division</th><th>Family</th><th>Answer</th>${edit ? '<th>Coming back?</th>' : ''}</tr>`
+    + (xs.length ? xs.map((x) => `<tr class="${retAns(x) === 'no' ? 'retno' : ''}">${edit ? `<td><input type="checkbox" data-rsel="${esc(x.kid_id)}" ${sel.has(x.kid_id) ? 'checked' : ''} aria-label="Select ${esc(x.name)}"></td>` : ''}
+      <td>${two(`<button class="linkbtn plname" data-kid="${esc(x.kid_id)}">${esc(x.name)}</button>`, x.prior ? esc(x.prior) : '')}</td>
+      <td>${esc(prog(x))}</td>
+      <td>${two(esc(x.contact || '—'), [x.phone, x.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>'))}</td>
+      <td>${ans(x)}</td>${edit ? `<td class="retbtns">${btns(x)}</td>` : ''}</tr>`).join('')
+      : `<tr><td colspan="6" class="note">No returners match.</td></tr>`);
+  const bulk = $('rtBulk'); if (bulk) { bulk.hidden = !sel.size; $('rtSelN').textContent = `${sel.size} selected`; }
+}
+async function setIntent(kidIds, intent) {
+  const sid = CS.data.campaign.season_id;
+  const r = kidIds.length === 1 ? await act('POST', `/api/admin/kids/${encodeURIComponent(kidIds[0])}/intent`, { season: sid, intent })
+    : await act('POST', '/api/admin/kids/intent', { season: sid, intent, kidIds });
+  if (r) { CS.rsel.clear(); toast(intent === 'no' ? `Marked not coming back — spot${kidIds.length === 1 ? '' : 's'} released` : 'Saved'); loadCampaigns(); }
+}
 /* Two quiet lines per cell: what it is (a status dot + plain text), then the detail in muted type. */
 const st = (cls, text) => `<span class="st ${cls}">${text}</span>`;
 const two = (main, sub = '') => `<div class="c1">${main}</div>${sub ? `<div class="c2">${sub}</div>` : ''}`;
@@ -367,7 +419,7 @@ function payCell(p) {
 }
 function shownPlayers() {
   const d = CS.data, line = CS.section === 'inline', f = line ? { ...CS.pf, show: 'line', who: '', sort: '' } : CS.pf, q = f.q.trim().toLowerCase();
-  const rets = d.roster.returners.map((x) => ({ ...x, est: x.status, id: `r:${x.kid_id}`, status: 'returner', returning: true, program: d.offerings.find((o) => o.id === x.offering_id)?.name ?? x.division, family: x.contact, pay: { state: 'none' } }));
+  const rets = d.roster.returners.filter((x) => x.status !== 'Not returning').map((x) => ({ ...x, est: x.status, id: `r:${x.kid_id}`, status: 'returner', returning: true, program: d.offerings.find((o) => o.id === x.offering_id)?.name ?? x.division, family: x.contact, pay: { state: 'none' } }));
   const pool = f.show === 'returners' ? rets : f.show === 'all' ? [...d.roster.players, ...rets] : d.roster.players;
   return pool.filter((p) => {
     if (f.div && p.offering_id !== f.div) return false;
@@ -928,9 +980,13 @@ $('campEditor').addEventListener('click', async (e) => {
     if (sec === 'orders') renderOrders();
     if (sec === 'players' || sec === 'inline') renderPlayers();
     if (sec === 'volunteers') renderVolunteers();
+    if (sec === 'returners') renderReturners();
     syncUrl();
     return;
   }
+  if (t.dataset.rans !== undefined) { CS.rf.ans = t.dataset.rans; $('regSection').innerHTML = sectionHtml('returners'); return renderReturners(); }
+  if (t.dataset.rint) { t.disabled = true; return setIntent([t.dataset.kidr], t.dataset.rint); }
+  if (t.dataset.rbulk !== undefined) { if (!t.dataset.rbulk) { CS.rsel.clear(); return renderReturners(); } const ids = [...CS.rsel]; if (t.dataset.rbulk === 'no' && !confirm(`Mark ${ids.length} player${ids.length === 1 ? '' : 's'} not coming back? Their held spots are released.`)) return; return setIntent(ids, t.dataset.rbulk); }
   if (t.dataset.ldiv !== undefined) { CS.pf.div = t.dataset.ldiv; $('regSection').innerHTML = sectionHtml('inline'); return renderPlayers(); }
   if (t.dataset.vrole !== undefined) { CS.vf.role = t.dataset.vrole; $('regSection').innerHTML = sectionHtml('volunteers'); return renderVolunteers(); }
   const a = t.dataset.act, id = t.dataset.id, d = CS.data;
@@ -971,12 +1027,15 @@ $('campEditor').addEventListener('click', async (e) => {
     if (await act('POST', CA(`/players/${encodeURIComponent(t.dataset.remove)}/remove`), {})) loadCampaigns();
   }
 });
-$('campEditor').addEventListener('input', (e) => { if (e.target.matches('[data-pf=q]')) { CS.pf.q = e.target.value; renderPlayers(); } });
+$('campEditor').addEventListener('input', (e) => { if (e.target.matches('[data-pf=q]')) { CS.pf.q = e.target.value; renderPlayers(); } if (e.target.matches('[data-rf=q]')) { CS.rf.q = e.target.value; renderReturners(); } });
 $('campEditor').addEventListener('change', async (e) => {
   const t = e.target;
   if (t.id === 'ordFilter') { CS.filter = t.value; return renderOrders(); }
   if (t.id === 'volDiv') { CS.vf.div = t.value; return renderVolunteers(); }
   if (t.matches('[data-pf]')) { CS.pf[t.dataset.pf] = t.value; return renderPlayers(); }
+  if (t.matches('[data-rf=div]')) { CS.rf.div = t.value; $('regSection').innerHTML = sectionHtml('returners'); return renderReturners(); }
+  if (t.matches('[data-rsel]')) { t.checked ? CS.rsel.add(t.dataset.rsel) : CS.rsel.delete(t.dataset.rsel); return renderReturners(); }
+  if (t.matches('[data-rall]')) { for (const x of shownReturners()) t.checked ? CS.rsel.add(x.kid_id) : CS.rsel.delete(x.kid_id); return renderReturners(); }
   const ord = t.closest('[data-ord]');
   if (ord && t.matches('[data-synced]')) { if (await act('POST', CA('/orders/synced'), { ids: [ord.dataset.ord], on: t.checked })) loadCampaigns(); return; }
 });

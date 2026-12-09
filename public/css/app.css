@@ -1375,3 +1375,11 @@ tr.txunread td b{font-weight:800}
 .plt.chrono td:nth-child(5){min-width:180px}
 .plt.chrono td:nth-child(6){min-width:190px}
 @media (min-width:701px){.plt.chrono td:first-child{min-width:0}.plt.chrono td:nth-child(2){min-width:200px}}
+
+/* registration: returners not signed up */
+.rett td:first-child{min-width:0;width:1%}
+@media (min-width:701px){.rett td:first-child{min-width:0}.rett td:nth-child(2){min-width:200px}}
+.rett .retbtns{white-space:nowrap}
+.rett .retbtns .mini.on{background:var(--ink,#1b2533);color:#fff;border-color:transparent}
+.rett tr.retno td{opacity:.7}
+.retbulk{gap:8px;align-items:center;padding:8px 10px;margin:6px 0;border-radius:8px;background:color-mix(in srgb,var(--accent,#2a6ebb) 8%,transparent)}
