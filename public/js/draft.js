@@ -133,7 +133,7 @@ function renderBoard() {
       if (p) {
         const pl = player(p.player);
         const ckc = pl?.coachOf ? ckCheck(pl) : null;
-        h += `<td class="picked${isAdmin() ? ' editable' : ''}${ckc ? ` ck ck-${ckc.cls}` : ''}" ${isAdmin() ? `data-slot="${esc(s.key)}" title="${ckc ? `${esc(ckc.text)} — ` : ''}Edit this pick"` : ckc ? `title="${esc(ckc.text)}"` : ''}>${ckc ? ckBadge(pl) : ''}<span class="nm${cmCls(pl)}"${cmTip(pl) ? ` title="${cmTip(pl)}"` : ''}>${esc(label(pl))}</span>${pl?.age ? ` <span class="ag">(${esc(pl.age)})</span>` : ''}<span class="pk">#${s.n}${pl?.number ? ` · no. ${pl.number}` : ''}${p.sibling ? ' · sibling pick' : ''}</span>${p.took != null ? `<span class="tk" title="Time on the clock">${fmt(p.took)}</span>` : ''}</td>`;
+        h += `<td class="picked${isAdmin() ? ' editable' : ''}${ckc ? ` ck ck-${ckc.cls}` : ''}" ${isAdmin() ? `data-slot="${esc(s.key)}" title="${ckc ? `${esc(ckc.text)} — ` : ''}Edit this pick"` : ckc ? `title="${esc(ckc.text)}"` : ''}>${ckc ? ckBadge(pl) : ''}<span class="nm${cmCls(pl)}"${cmTip(pl) ? ` title="${cmTip(pl)}"` : ''}>${esc(label(pl))}</span>${pl?.age ? ` <span class="ag">(${esc(pl.age)})</span>` : ''}<span class="pk">#${s.n}${pl?.number ? ` · no. ${pl.number}` : ''}${p.sibling ? ' · sibling pick' : ''}${pl?.link && !pl.link.out ? ` · with ${esc(pl.link.name)}` : ''}</span>${p.took != null ? `<span class="tk" title="Time on the clock">${fmt(p.took)}</span>` : ''}</td>`;
       } else if (cur && cur.key === s.key) h += `<td class="onclock">On the clock<span class="pk" style="color:inherit">#${s.n}</span></td>`;
       else h += `<td class="next">#${s.n}</td>`;
     }
@@ -217,6 +217,7 @@ function renderPool() {
   sel.value = prev;
   $('poolCount').textContent = `${avail.length} left · ${avail.filter((p) => p.status === 'Registered').length} registered`;
   if (!pool.length) { $('pool').innerHTML = `<li class="empty">No players in this draft yet.${isAdmin() ? ' Kids join as they register, or from the league site\'s Kids tab.' : ''}</li>`; return; }
+  const picksLeft = t ? (st.open[t.id] ?? 0) - st.picks.filter((x) => x.team === t.id).length : 0;
   const list = pool.filter((p) => (showT || !taken.has(p.id)) && (!q || p.name.toLowerCase().includes(q) || (p.notes || '').toLowerCase().includes(q)) && (!age || String(p.age) === age)
       && (!from || (from === '-' ? !p.from : p.from?.division === from)))
     .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.name.localeCompare(b.name));
@@ -225,8 +226,8 @@ function renderPool() {
     const tk = taken.has(p.id), by = tk ? team(st.picks.find((x) => x.player === p.id).team)?.name : '';
     const out = OUT.includes(p.status);
     return `<li class="${tk || out ? 'taken' : ''}${p.coachOf ? ` ckrow${p.coachOf.sure ? '' : ' maybe'}` : ''}"><div><div class="nm kp ${out ? 'gone' : ''}" title="${esc(cmTip(p) || p.status)}"><i class="dot ${dotCls(p.status)}"></i>${p.rank != null ? `<span class="sub">${esc(p.rank)}.</span> ` : ''}${p.coachOf ? ckBadge(p) : ''}<span class="${cmCls(p).trim()}">${canSee() ? `<button class="plink" data-psheet="${esc(p.id)}">${esc(p.name)}</button>` : esc(p.name)}</span></div>
-      <div class="sub">${esc(p.status)}${p.age ? ` · Age ${esc(p.age)}` : ''}${p.prior ? ` · ${esc(p.prior)}` : ''}${p.playingUp && !tk ? ` · <b>playing up from the ${esc(p.playingUp)}</b>` : ''}${p.from && !tk ? ` · <b>trying out${p.from.assumed ? ' (assumed — hasn’t registered yet)' : ''}</b>` : ''}${p.notes ? ` · ${esc(p.notes)}` : ''}${tk ? ` · ${esc(by)}` : ''}</div>${p.coachOf ? `<div class="cknote ck-${ckCheck(p).cls}">${esc(ckCheck(p).text)}</div>` : ''}${p.lastNote ? `<div class="pnote">“${esc(p.lastNote.text)}” <span>— ${esc(who(p.lastNote.by))}, ${esc(when(p.lastNote.at))}</span></div>` : ''}</div>
-      ${!tk && !out && canPick ? `<button class="btn primary" data-draft="${esc(p.id)}" title="Draft to ${esc(t.name)}">Draft</button>` : ''}</li>`;
+      <div class="sub">${esc(p.status)}${p.age ? ` · Age ${esc(p.age)}` : ''}${p.prior ? ` · ${esc(p.prior)}` : ''}${p.playingUp && !tk ? ` · <b>playing up from the ${esc(p.playingUp)}</b>` : ''}${p.from && !tk ? ` · <b>trying out${p.from.assumed ? ' (assumed — hasn’t registered yet)' : ''}</b>` : ''}${p.notes ? ` · ${esc(p.notes)}` : ''}${tk ? ` · ${esc(by)}` : ''}</div>${p.coachOf ? `<div class="cknote ck-${ckCheck(p).cls}">${esc(ckCheck(p).text)}</div>` : ''}${p.link && !p.link.out && !tk ? `<div class="lknote">Linked with ${esc(p.link.name)} — drafted together, uses two picks</div>` : ''}${p.lastNote ? `<div class="pnote">“${esc(p.lastNote.text)}” <span>— ${esc(who(p.lastNote.by))}, ${esc(when(p.lastNote.at))}</span></div>` : ''}</div>
+      ${!tk && !out && canPick ? `${p.link && !p.link.out ? `<button class="btn primary" data-draft="${esc(p.id)}" ${picksLeft < 2 ? `disabled title="${esc(t.name)} have only one pick left"` : `title="Draft ${esc(p.name)} and ${esc(p.link.name)} to ${esc(t.name)}"`}>Draft both</button>` : `<button class="btn primary" data-draft="${esc(p.id)}" title="Draft to ${esc(t.name)}">Draft</button>`}` : ''}</li>`;
   }).join('');
 }
 $('poolSearch').oninput = $('poolAge').onchange = $('poolFrom').onchange = $('showTaken').onchange = () => S.st && renderPool();
@@ -263,12 +264,14 @@ function openDialog(html, bind) {
 function editPick(key) {
   const p = pickMap()[key]; if (!p) return;
   const pl = player(p.player), t = team(p.team), taken = takenIds();
-  const options = blind() ? [] : poolPlayers().filter((x) => !taken.has(x.id) && !OUT.includes(x.status)).sort((a, b) => a.name.localeCompare(b.name));
+  const mate = pl?.link && !pl.link.out ? pl.link : null; // linked pairs come off together and can't be swapped one at a time
+  const options = blind() ? [] : poolPlayers().filter((x) => !taken.has(x.id) && !OUT.includes(x.status) && !(x.link && !x.link.out)).sort((a, b) => a.name.localeCompare(b.name));
   openDialog(`<div class="dlg"><h2>Pick #${p.n} · ${esc(t?.name)}</h2>
     <p>Currently <b>${esc(label(pl))}</b>, round ${p.round}.</p>
-    ${blind() ? '' : `<label class="note" for="swapSel">Replace with another available player</label>
+    ${mate ? `<p class="note">Linked with <b>${esc(mate.name)}</b>. Removing this pick removes both.</p>` : ''}
+    ${blind() || mate ? '' : `<label class="note" for="swapSel">Replace with another available player</label>
     <select id="swapSel"><option value="">—</option>${options.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}${x.age ? ` (${x.age})` : ''}</option>`).join('')}</select>`}
-    <div class="row">${blind() ? '' : '<button class="btn primary" id="doSwap">Replace</button>'}<button class="btn danger" id="doRemove">Remove this pick</button><span class="spacer"></span><button class="btn" data-close>Close</button></div>
+    <div class="row">${blind() || mate ? '' : '<button class="btn primary" id="doSwap">Replace</button>'}<button class="btn danger" id="doRemove">${mate ? 'Remove both picks' : 'Remove this pick'}</button><span class="spacer"></span><button class="btn" data-close>Close</button></div>
     <p class="note">Removing a pick reopens its slot; the clock goes back to the earliest open pick.</p></div>`, (d) => {
     const sw = d.querySelector('#doSwap');
     if (sw) sw.onclick = async () => { const v = d.querySelector('#swapSel').value; if (!v) return; if (await act('PUT', A(`/picks/${encodeURIComponent(key)}`), { playerId: v }, 'Pick replaced')) d.close(); };
@@ -382,6 +385,17 @@ function renderSetup() {
   $('sibPlayer').value = sp; $('sibTeam').value = stt;
   const sibs = st.picks.filter((x) => x.sibling);
   $('sibList').innerHTML = sibs.map((x) => `<li>${esc(st.players.find((p) => p.id === x.player)?.name)} — ${esc(team(x.team)?.name)}, round ${x.round} (pick #${x.n})</li>`).join('');
+  $('linkPanel').hidden = d.format === 'blind';
+  for (const id of ['linkA', 'linkB']) {
+    const v = $(id).value;
+    $(id).innerHTML = '<option value="">Player…</option>' + avail.filter((p) => !p.link).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.age ? ` (${esc(p.age)})` : ''}</option>`).join('');
+    $(id).value = v;
+  }
+  const seen = new Set();
+  $('linkList').innerHTML = st.players.filter((p) => p.link && !seen.has(p.link.id) && seen.add(p.id)).map((p) => {
+    const pk = st.picks.find((x) => x.player === p.id);
+    return `<li>${esc(p.name)} and ${esc(p.link.name)}${pk ? ` — ${esc(team(pk.team)?.name)}` : ''} <button class="linkbtn" data-unlink="${esc(p.id)}">Unlink</button></li>`;
+  }).join('');
   $('closeDraft').hidden = d.status === 'closed'; $('reopenDraft').hidden = d.status !== 'closed';
   const rest = poolPlayers().filter((p) => !takenIds().has(p.id) && !OUT.includes(p.status));
   const back = rest.filter((p) => p.from).length, left = rest.length - back;
@@ -412,6 +426,12 @@ $('sibAdd').onclick = () => {
   if (!body.playerId || !body.teamId) return toast('Pick a player and a team', true);
   act('POST', A('/sibling'), body);
 };
+$('linkAdd').onclick = async () => {
+  const a = $('linkA').value, b = $('linkB').value;
+  if (!a || !b) return toast('Pick two players', true);
+  if (await act('POST', A('/links'), { a, b })) $('linkA').value = $('linkB').value = '';
+};
+$('linkList').onclick = (e) => { const b = e.target.closest('[data-unlink]'); if (b) act('DELETE', A(`/links/${encodeURIComponent(b.dataset.unlink)}`)); };
 $('undo').onclick = () => act('POST', A('/undo'), {}, 'Last pick undone');
 $('restartClock').onclick = () => act('POST', A('/clock/start'), {}, 'Clock restarted');
 $('closeDraft').onclick = (e) => { if (e.target.dataset.armed) { act('POST', A('/close'), {}); delete e.target.dataset.armed; e.target.textContent = 'Close draft'; } else { e.target.dataset.armed = '1'; e.target.textContent = 'Click again to close'; } };

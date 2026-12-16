@@ -500,6 +500,8 @@ addColumn('teams', 'coach_phone', `TEXT NOT NULL DEFAULT ''`)
 addColumn('divisions', 'notify_coaches', 'INTEGER NOT NULL DEFAULT 1')
 // A sibling pick: set in advance in a team's chosen round so siblings play together; the draft skips that slot.
 addColumn('picks', 'sibling', 'INTEGER NOT NULL DEFAULT 0')
+// Linked players: two kids who must play on the same team share a link_id for the season; drafting one drafts both.
+addColumn('enrollments', 'link_id', 'TEXT')
 
 // Payment plans: the league's own interest-free installments, charged to the card saved at checkout.
 addColumn('campaigns', 'plan_installments', 'INTEGER NOT NULL DEFAULT 0') // 0 = no plan; else total payments, the first at checkout

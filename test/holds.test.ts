@@ -14,11 +14,13 @@ process.env.MAIL_FROM = 'League <league@example.com>'
 
 // A pretend Stripe + Resend.
 const calls: { url: string; body: string }[] = []
+let stripeDown = false
 const mails: { to: string[]; subject: string; text: string }[] = []
 globalThis.fetch = (async (url: string, init: { method?: string; body?: string } = {}) => {
   const u = String(url), body = init.body ? (u.includes('/emails/') ? init.body : decodeURIComponent(init.body)) : ''
   calls.push({ url: u, body })
   if (u.includes('/emails/batch')) { const m = JSON.parse(init.body!) as typeof mails; mails.push(...m); return new Response(JSON.stringify({ data: m.map((_, i) => ({ id: `em_${i}` })) }), { status: 200 }) }
+  if (u.includes('/checkout/sessions') && stripeDown) return new Response(JSON.stringify({ error: { message: 'down' } }), { status: 500 })
   if (u.includes('/checkout/sessions')) return new Response(JSON.stringify({ id: `cs_${calls.length}`, url: `https://checkout.stripe.com/c/pay/cs_${calls.length}`, status: 'open', payment_status: 'unpaid', metadata: {} }), { status: 200 })
   if (u.includes('/payment_intents/') && (init.method ?? 'GET') === 'GET')
     return new Response(JSON.stringify({ id: 'pi_x', status: 'succeeded', amount: 1, customer: 'cus_1', payment_method: { id: 'pm_1', card: { brand: 'visa', last4: '4242', exp_month: 4, exp_year: 2030 } } }), { status: 200 })
@@ -187,5 +189,35 @@ test('waitlist with a deposit: the minimum today holds the place; plan paused; r
   assert.match(refunds().at(-1)!, /payment_intent=pi_dee&amount=5000/)
   assert.ok(P.installmentsFor(id).filter((i) => i.seq > 1).every((i) => i.status === 'void'))
   assert.equal(C.order(id)!.status, 'refunded')
+  db.prepare(`UPDATE offerings SET reg_mode = 'open' WHERE id = ?`).run(tb)
+})
+
+test('waitlist deposit paid in full: charged the whole fee, once; a failed or unpaid checkout never looks like a registration', async () => {
+  const tb = pub().offerings.find((o) => o.name === 'T-Ball')!.id
+  db.prepare(`UPDATE offerings SET reg_mode = 'waitlist' WHERE id = ?`).run(tb)
+  const inp = { ...fam([kid('Lee')]), newAck: true }
+  const inLine = () => C.adminCampaign(cid).roster.players.filter((p) => p.name === 'Lee Kid' && p.hold === 'waitlist').length
+  const rows = () => C.adminCampaign(cid).roster.players.filter((p) => p.name === 'Lee Kid').length
+  stripeDown = true
+  await assert.rejects(C.startCheckout('2027-spring', inp, base), /couldn’t open the payment page/)
+  stripeDown = false
+  assert.equal(rows(), 0, 'the failed attempt is dropped')
+  const id = (await C.startCheckout('2027-spring', inp, base)).orderId
+  const sent = calls.filter((c) => c.url.includes('/checkout/sessions')).at(-1)!.body
+  assert.match(sent, /line_items\[0\]/)
+  const cents = [...sent.matchAll(/unit_amount\]=(\d+)/g)].reduce((a, m) => a + Number(m[1]), 0)
+  assert.equal(cents, C.order(id)!.total_cents, 'Stripe charges what the order says')
+  // Started, not paid: not in line, and can't be accepted or declined.
+  assert.equal(inLine(), 0)
+  mails.length = 0
+  await assert.rejects(H.acceptPlayer(opOf(id, 'Lee').id, A), /unfinished checkout/)
+  await assert.rejects(H.declinePlayer(opOf(id, 'Lee').id, A), /unfinished checkout/)
+  assert.equal(mails.length, 0)
+  pay(id, 'pi_lee')
+  await settle()
+  assert.equal(inLine(), 1)
+  assert.throws(() => C.quote('2027-spring', inp), /already on the waitlist for T-Ball/)
+  await H.acceptPlayer(opOf(id, 'Lee').id, A)
+  assert.throws(() => C.quote('2027-spring', inp), /already registered/)
   db.prepare(`UPDATE offerings SET reg_mode = 'open' WHERE id = ?`).run(tb)
 })

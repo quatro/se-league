@@ -644,6 +644,13 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
         AND e.status = 'Registered'`).get(c.season_id, nameKey(name), dob)
       if (already) throw new UserError(`${name} is already registered for ${s.year}`)
     }
+    // Already on this season's waitlist (paid or card saved): signing up again would pay twice and wouldn't move them up.
+    if (c.season_id) {
+      const waiting = (db.prepare(`SELECT p.first_name, p.last_name, f.name AS program FROM order_players p JOIN orders o ON o.id = p.order_id JOIN offerings f ON f.id = p.offering_id
+        WHERE o.campaign_id = ? AND p.birthdate = ? AND o.status IN ('paid','waitlisted') AND (p.status IN ('waitlisted','offered') OR (p.status = 'registered' AND p.league_hold = 'waitlist'))`)
+        .all(c.id, dob) as { first_name: string; last_name: string; program: string }[]).find((x) => nameKey(`${x.first_name} ${x.last_name}`) === nameKey(name))
+      if (waiting) throw new UserError(`${name} is already on the waitlist for ${waiting.program} — there’s no need to sign up again. We’ll email you when there’s news.`)
+    }
     // An expected returner fills the seat already held for them, so a full program doesn't waitlist them.
     // (No roster match to confirm — say a kid with no 2026 birthdate — falls back to an exact name + birthdate.)
     const kidId = returning && returning !== 'new' ? returning
@@ -701,6 +708,19 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
   return { campaign: c, season: s, guardian: g, answers: familyAnswers, players: out, total, earlyTotal, plan }
 }
 
+/** The payment page didn't open: drop the order, so a retry doesn't leave an unpaid copy on the lists. */
+async function orCancel<T>(orderId: string, session: Promise<T>): Promise<T> {
+  try { return await session } catch (e) {
+    console.error(`[checkout] ${orderId} couldn't open the payment page`, e)
+    db.transaction(() => {
+      db.prepare(`UPDATE orders SET status = 'cancelled' WHERE id = ? AND status = 'pending'`).run(orderId)
+      db.prepare(`UPDATE order_players SET status = 'cancelled' WHERE order_id = ? AND status IN ('pending','held')`).run(orderId)
+    })()
+    changed()
+    throw new UserError('We couldn’t open the payment page. Nothing was charged and your registration wasn’t saved — please try again, or contact the league if it keeps happening.')
+  }
+}
+
 /** Save the order and start Stripe checkout. Returns where to send the family next. */
 /** A player who goes onto the waitlist (with or without a saved card) when this registration goes through. */
 export const joinsWaitlist = (p: { waitlisted: boolean; early?: boolean }) => p.waitlisted || !!p.early
@@ -739,15 +759,15 @@ export async function startCheckout(slugStr: string, inp: CheckoutInput, baseUrl
     // Only players joining the line (and maybe free ones): save a card, charge nothing today.
     const cust = await createCustomer({ email: q.guardian.email.trim(), name: `${q.guardian.firstName} ${q.guardian.lastName}`.trim(), orderId, mode })
     db.prepare('UPDATE orders SET stripe_customer_id = ? WHERE id = ?').run(cust.id, orderId)
-    const session = await createSetupCheckout({
+    const session = await orCancel(orderId, createSetupCheckout({
       customer: cust.id, orderId, idempotencyKey: `order-${orderId}`, mode,
       successUrl: `${done}&session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${baseUrl}/register/${q.campaign.slug}?cancelled=${orderId}`,
       description: `${q.campaign.name} waiting line — ${everyone}. Charged only if the league lets them in.`,
-    })
+    }))
     db.prepare('UPDATE orders SET stripe_session_id = ? WHERE id = ?').run(session.id, orderId)
     return { orderId, url: session.url }
   }
-  const chargeNow = q.players.filter((p) => !p.waitlisted)
+  const chargeNow = q.players.filter((p) => !p.waitlisted || p.deposit) // a waitlist deposit is paid today too
   const lines: LineItem[] = chargeNow.flatMap((p) => p.lines.map((l) => ({
     name: `${l.item.name} — ${p.input.firstName.trim()} ${p.input.lastName.trim()}`, description: p.offering.name, unitCents: l.item.price_cents, qty: l.qty,
   })))
@@ -755,12 +775,12 @@ export async function startCheckout(slugStr: string, inp: CheckoutInput, baseUrl
   // A plan charges the first payment now and keeps the card for the rest.
   const planLines: LineItem[] | null = q.plan ? [{ name: `Payment 1 of ${q.plan.length} — ${q.campaign.name} registration`,
     description: `${names}. Then ${q.plan.slice(1).map((x) => `$${(x.cents / 100).toFixed(2)} on ${x.due}`).join(', ')} — charged to this card.`, unitCents: q.plan[0]!.cents, qty: 1 }] : null
-  const session = await createCheckout({
+  const session = await orCancel(orderId, createCheckout({
     // A plan, or a player joining the line in the same order, keeps the card for later charges.
     lines: planLines ?? lines, mode, saveCard: !!q.plan || anyEarly, email: q.guardian.email.trim(), orderId, idempotencyKey: `order-${orderId}`,
     successUrl: `${done}&session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${baseUrl}/register/${q.campaign.slug}?cancelled=${orderId}`,
     description: `${q.campaign.name} registration — ${q.players.map((p) => `${p.input.firstName} ${p.input.lastName}`).join(', ')}`,
-  })
+  }))
   db.prepare('UPDATE orders SET stripe_session_id = ? WHERE id = ?').run(session.id, orderId)
   return { orderId, url: session.url }
 }
@@ -1239,7 +1259,7 @@ function roster(c: Campaign, os: Order[], ps: OrderPlayer[], lines: Line[], offs
       program: offs.find((x) => x.id === p.offering_id)?.name ?? '?', returning: !!p.held_seat || (!!p.prior_match && p.prior_match !== 'new'), held_seat: !!p.held_seat,
       status: reg, line_pos: pos.get(p.id) ?? null, offer_expires_at: p.offer_expires_at, offer_url: p.status === 'offered' && p.offer_token ? offerLink(c, p.offer_token, config.baseUrl) : null,
       error: p.early_error || '', signed_up: o.created_at, family: `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim(), email: g.email ?? '', phone: g.phone ?? '',
-      hold: (p as OrderPlayer & { league_hold?: string }).league_hold || '', refunded: (p as OrderPlayer & { refunded_cents?: number }).refunded_cents || 0,
+      hold: p.status === 'pending' ? '' : (p as OrderPlayer & { league_hold?: string }).league_hold || '', // unpaid checkouts aren't in line refunded: (p as OrderPlayer & { refunded_cents?: number }).refunded_cents || 0,
       test: o.stripe_mode === 'test', in_se: !!o.se_synced_at, pay, fee, family_plan: !!plan && ps.filter((x) => x.order_id === o.id && x.status === 'registered').length > 1,
     }
   })

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { db } from '../db.js'
 import { slots, type EngineInput } from './engine.js'
 import { lastNotes } from './playernotes.js'
@@ -48,6 +49,73 @@ function board(r: Draft) {
   return { d, ts, keepers, sl, pk, current: sl.list.find((x) => !taken.has(x.key)) ?? null, orphans: pk.filter((p) => !valid.has(p.slot_key)) }
 }
 
+/** The other half of a linked pair: two kids who must be on the same team, so drafting one drafts both. */
+function linkedTo(enrollmentId: string): (Placement & { name: string }) | undefined {
+  return db.prepare(`SELECT p.*, k.name FROM enrollments e JOIN placements p ON p.link_id = e.link_id AND p.id <> e.id AND p.season_id = e.season_id
+    JOIN kids k ON k.id = p.kid_id WHERE e.id = ?`).get(enrollmentId) as (Placement & { name: string }) | undefined
+}
+const kidName = (kidId: string) => (db.prepare('SELECT name FROM kids WHERE id = ?').get(kidId) as { name: string }).name
+
+/**
+ * Drafting a linked kid brings their partner along: they take the same team's next open pick
+ * (or its earliest one, if none comes later). Call inside the pick's transaction, before inserting,
+ * with the board as it stood; throws when the pair can't both fit, so they're never split up.
+ */
+function partnerPick(r: Draft, b: ReturnType<typeof board>, e: { id: string; kid_id: string }, slot: { key: string; n: number; team: string }) {
+  const mate = linkedTo(e.id)
+  if (!mate || OUT.includes(mate.status)) return null // the other one isn't playing: nothing to keep together
+  const name = kidName(e.kid_id), t = b.ts.find((x) => x.id === slot.team)!
+  if (mate.eff_team_id) {
+    if (mate.eff_team_id === slot.team) return null // already there
+    throw new UserError(`${name} is linked with ${mate.name}, who is already on the ${team(mate.eff_team_id)?.name ?? 'other team'} — they have to be on the same team`)
+  }
+  if (mate.draft_id !== r.id) throw new UserError(`${name} is linked with ${mate.name}, who isn't in this draft — add them or remove the link in Setup first`)
+  const open = b.sl.list.filter((x) => x.team === slot.team && x.key !== slot.key && !b.pk.some((p) => p.slot_key === x.key)).sort((x, y) => x.n - y.n)
+  const s = open.find((x) => x.n > slot.n) ?? open[0]
+  if (!s) throw new UserError(`${name} and ${mate.name} are drafted together, and the ${t.name} have only one pick left`)
+  return { mate, slot: s }
+}
+
+/** Link two kids in this draft's pool so they're drafted together. The link stays with them into the next draft. */
+export function linkPlayers(draftId: string, aId: string, bId: string, actor: string) {
+  const r = mustDraft(draftId)
+  if (r.status === 'closed') throw new UserError('This draft is closed')
+  if (r.format === 'blind') throw new UserError('Linked players are for drafts by name')
+  if (aId === bId) throw new UserError('Pick two different players')
+  const pair = [aId, bId].map((id) => {
+    const e = enrollment(id)
+    if (!e) throw new UserError('Unknown player')
+    const name = kidName(e.kid_id)
+    if (e.draft_id !== r.id) throw new UserError(`${name} isn't in this draft's pool`)
+    if (OUT.includes(e.status)) throw new UserError(`${name} is marked ${e.status}`)
+    if (db.prepare('SELECT 1 FROM picks WHERE enrollment_id = ?').get(id)) throw new UserError(`${name} has already been drafted`)
+    const mate = linkedTo(id)
+    if (mate) throw new UserError(`${name} is already linked with ${mate.name}`)
+    return { e, name }
+  })
+  const link = randomUUID()
+  db.transaction(() => {
+    pair.forEach(({ e }, i) => {
+      db.prepare(`UPDATE enrollments SET link_id = ?, updated_at = datetime('now') WHERE id = ?`).run(link, e.id)
+      audit(actor, 'players_linked', r.season_id, e.kid_id, { with: pair[1 - i]!.name })
+    })
+  })()
+  changed()
+  return { message: `${pair[0]!.name} and ${pair[1]!.name} are linked — drafting one drafts both` }
+}
+export function unlinkPlayer(draftId: string, enrollmentId: string, actor: string) {
+  const r = mustDraft(draftId), e = enrollment(enrollmentId), mate = linkedTo(enrollmentId)
+  if (!e || e.season_id !== r.season_id || !mate) throw new UserError('That player isn’t linked with anyone')
+  const name = kidName(e.kid_id)
+  db.transaction(() => {
+    db.prepare(`UPDATE enrollments SET link_id = NULL, updated_at = datetime('now') WHERE id IN (?, ?)`).run(e.id, mate.id)
+    audit(actor, 'players_unlinked', r.season_id, e.kid_id, { with: mate.name })
+    audit(actor, 'players_unlinked', r.season_id, mate.kid_id, { with: name })
+  })()
+  changed()
+  return { message: `${name} and ${mate.name} are no longer linked` }
+}
+
 /** Why picks can't be made right now, if they can't. */
 function blocked(r: Draft): string | null {
   if (r.status === 'closed') return 'This draft is closed'
@@ -70,6 +138,9 @@ export function draftState(id: string, isAdmin: boolean, canSee = isAdmin) {
   const pickedIds = new Set(b.pk.map((p) => p.enrollment_id))
   const notes = canSee ? lastNotes(s.id) : new Map()
   const ck = coachKids(s.id, b.d.id)
+  // Linked pairs: who each kid has to be on a team with.
+  const links = new Map((db.prepare(`SELECT e.id, o.id AS mate, k.name, o.status FROM enrollments e JOIN enrollments o ON o.link_id = e.link_id AND o.id <> e.id AND o.season_id = e.season_id
+    JOIN kids k ON k.id = o.kid_id WHERE e.season_id = ?`).all(s.id) as { id: string; mate: string; name: string; status: string }[]).map((x) => [x.id, { id: x.mate, name: x.name, out: OUT.includes(x.status) }]))
   const prev = prevDraft(r), next = r.next_id ? draft(r.next_id) : undefined
   return {
     version: currentVersion(), canWrite: isAdmin, canSee, serverNow: Date.now(),
@@ -94,6 +165,7 @@ export function draftState(id: string, isAdmin: boolean, canSee = isAdmin) {
         })() : {}),
         ...(hide ? { name: null, age: null, status: null, rank: null, hidden: true } : {
           ...(ck.get(p.kid_id) ? { coachOf: ck.get(p.kid_id) } : {}),
+          ...(links.get(p.id) ? { link: links.get(p.id) } : {}),
           // How committed the family is, shown on the name for everyone: registered, or the family itself said they're coming back.
           commit: p.status === 'Registered' ? 'reg' : (p as { intent?: string | null }).intent === 'yes' && (p as { intent_by?: string | null }).intent_by === 'family' && !OUT.includes(p.status) ? 'yes' : null,
           name: k?.name ?? '?', age: ageIn(s, k?.birthdate ?? null, p.age), status: p.status, rank: p.rank, tryout: !!p.tryout, prior: p.prior,
@@ -161,13 +233,17 @@ export function makePick(draftId: string, enrollmentId: string | null, actor: st
     if (e.draft_id !== r.id) throw new UserError(`${name} isn't in this draft's pool`)
     if (OUT.includes(e.status)) throw new UserError(`${name} is marked ${e.status}`)
     if (db.prepare('SELECT 1 FROM picks WHERE enrollment_id = ?').get(e.id)) throw new UserError(`${name} has already been drafted`)
+    const mate = partnerPick(r, b, e, slot)
     const now = Date.now()
     db.prepare('INSERT INTO picks (draft_id, slot_key, n, round, team_id, enrollment_id, at, took_ms, actor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(r.id, slot.key, slot.n, slot.round, slot.team, e.id, now, r.clock_start ? now - r.clock_start : null, actor)
+    if (mate) db.prepare('INSERT INTO picks (draft_id, slot_key, n, round, team_id, enrollment_id, at, took_ms, actor) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)')
+      .run(r.id, mate.slot.key, mate.slot.n, mate.slot.round, mate.slot.team, mate.mate.id, now, actor)
     touch(r, { clock_start: now, started_at: r.started_at ?? now })
     const t = b.ts.find((x) => x.id === slot.team)!
+    if (mate) audit(actor, 'drafted', r.season_id, mate.mate.kid_id, { draft: b.d.name, team: t.name, round: mate.slot.round, pick: mate.slot.n, linked: name })
     audit(actor, 'drafted', r.season_id, e.kid_id, { draft: b.d.name, team: t.name, round: slot.round, pick: slot.n, number: opts.number })
-    return { message: opts.number != null ? `#${opts.number} is ${name} — ${t.name}` : `${t.name} take ${name}` }
+    return { message: opts.number != null ? `#${opts.number} is ${name} — ${t.name}` : mate ? `${t.name} take ${name} and ${mate.mate.name} (linked) — rounds ${slot.round} and ${mate.slot.round}` : `${t.name} take ${name}` }
   })()
   changed()
   return res
@@ -195,24 +271,36 @@ export function siblingPick(draftId: string, enrollmentId: string, teamId: strin
     const slot = b.sl.list.find((x) => x.team === teamId && x.round === round)
     if (!slot) throw new UserError(`${t.name} have ${b.sl.open[teamId] ?? 0} picks — there's no round ${round} pick`)
     if (b.pk.some((p) => p.slot_key === slot.key)) throw new UserError(`${t.name}' round ${round} pick is already made`)
-    db.prepare('INSERT INTO picks (draft_id, slot_key, n, round, team_id, enrollment_id, at, took_ms, actor, sibling) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 1)')
-      .run(r.id, slot.key, slot.n, slot.round, slot.team, e.id, Date.now(), actor)
+    const mate = partnerPick(r, b, e, slot), at = Date.now()
+    const put = db.prepare('INSERT INTO picks (draft_id, slot_key, n, round, team_id, enrollment_id, at, took_ms, actor, sibling) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 1)')
+    put.run(r.id, slot.key, slot.n, slot.round, slot.team, e.id, at, actor)
+    if (mate) {
+      put.run(r.id, mate.slot.key, mate.slot.n, mate.slot.round, mate.slot.team, mate.mate.id, at, actor)
+      audit(actor, 'sibling_pick', r.season_id, mate.mate.kid_id, { draft: b.d.name, team: t.name, round: mate.slot.round, pick: mate.slot.n, linked: name })
+    }
     audit(actor, 'sibling_pick', r.season_id, e.kid_id, { draft: b.d.name, team: t.name, round, pick: slot.n })
-    return { message: `${name} is the ${t.name}' round ${round} pick (sibling pick)` }
+    return { message: `${name} is the ${t.name}' round ${round} pick (sibling pick)${mate ? `, and ${mate.mate.name} (linked) is round ${mate.slot.round}` : ''}` }
   })()
   refreshPools(mustDraft(draftId).season_id)
   changed()
   return res
 }
 
+/** Removing one of a linked pair removes both, so they stay together. */
 export function removePick(draftId: string, slotKey: string, actor: string) {
   const r = mustDraft(draftId)
   if (r.status === 'closed') throw new UserError('Reopen the draft to change picks')
   const p = db.prepare('SELECT * FROM picks WHERE draft_id = ? AND slot_key = ?').get(draftId, slotKey) as PickRow | undefined
   if (!p) throw new UserError('No pick in that slot')
-  db.prepare('DELETE FROM picks WHERE draft_id = ? AND slot_key = ?').run(draftId, slotKey)
-  if (!p.sibling) touch(r, { clock_start: Date.now() }) // a sibling pick never ran the clock
-  audit(actor, 'pick_removed', r.season_id, enrollment(p.enrollment_id)?.kid_id ?? null, { draft: r.key, slot: slotKey, n: p.n })
+  const mate = linkedTo(p.enrollment_id)
+  const both = [p, ...(mate ? picksOf(draftId).filter((x) => x.enrollment_id === mate.id) : [])]
+  db.transaction(() => {
+    for (const x of both) {
+      db.prepare('DELETE FROM picks WHERE draft_id = ? AND slot_key = ?').run(draftId, x.slot_key)
+      audit(actor, 'pick_removed', r.season_id, enrollment(x.enrollment_id)?.kid_id ?? null, { draft: r.key, slot: x.slot_key, n: x.n })
+    }
+    if (!p.sibling) touch(r, { clock_start: Date.now() }) // a sibling pick never ran the clock
+  })()
   refreshPools(r.season_id)
   changed()
 }
@@ -231,6 +319,11 @@ export function replacePick(draftId: string, slotKey: string, enrollmentId: stri
     const e = enrollment(enrollmentId)
     if (!e || e.draft_id !== draftId) throw new UserError('Pick a player from this draft\'s pool')
     if (db.prepare('SELECT 1 FROM picks WHERE enrollment_id = ? AND NOT (draft_id = ? AND slot_key = ?)').get(enrollmentId, draftId, slotKey)) throw new UserError('Already drafted')
+    // Swapping one half of a linked pair in or out would split them.
+    for (const id of new Set([p.enrollment_id, enrollmentId])) {
+      const mate = linkedTo(id)
+      if (mate && !OUT.includes(mate.status)) throw new UserError(`${kidName(enrollment(id)!.kid_id)} is linked with ${mate.name} — remove the pick and draft them together, or remove the link in Setup`)
+    }
     db.prepare('UPDATE picks SET enrollment_id = ?, actor = ? WHERE draft_id = ? AND slot_key = ?').run(enrollmentId, actor, draftId, slotKey)
     audit(actor, 'pick_replaced', r.season_id, e.kid_id, { draft: r.key, slot: slotKey, previous: p.enrollment_id })
   })()

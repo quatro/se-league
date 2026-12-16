@@ -1407,3 +1407,6 @@ tr.txunread td b{font-weight:800}
 .uminc{display:grid;gap:8px}
 .uminc.dim{opacity:.5}
 .uwarn{margin:0;padding:8px 10px;border-radius:6px;border-left:3px solid var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent);font-size:.88rem}
+
+/* Draft room: two players who are drafted together */
+.lknote{font-size:.78rem;margin-top:3px;font-weight:600;color:var(--blue)}

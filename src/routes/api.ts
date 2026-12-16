@@ -245,6 +245,12 @@ admin.post('/drafts/:id/sibling', wrap((req) => {
   const b = z.object({ playerId: z.string(), teamId: z.string(), round: z.number().int().min(1).max(40) }).parse(req.body)
   return D.siblingPick(p(req, 'id'), b.playerId, b.teamId, b.round, actor(req))
 }))
+// Linked players: two kids who have to be on the same team. Drafting one drafts both.
+admin.post('/drafts/:id/links', wrap((req) => {
+  const b = z.object({ a: z.string(), b: z.string() }).parse(req.body)
+  return D.linkPlayers(p(req, 'id'), b.a, b.b, actor(req))
+}))
+admin.delete('/drafts/:id/links/:eid', wrap((req) => D.unlinkPlayer(p(req, 'id'), p(req, 'eid'), actor(req))))
 // Player sheet in the draft room: the decision on a kid and a running, signed log of what's happening.
 const sheetFor = (req: Request) => {
   const r = D.mustDraft(p(req, 'id')), e = L.enrollment(p(req, 'eid'))

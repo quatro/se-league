@@ -91,6 +91,13 @@
       <ul class="note" id="sibList" style="margin:0;padding-left:1.2em"></ul>
     </div></div>
 
+    <div class="panel" id="linkPanel"><div class="hd"><h2>Linked players</h2></div><div class="bd">
+      <p class="note">Two players who have to be on the same team. When a team drafts one, the other joins them automatically on that team's next open pick, so the pair uses two picks. Undoing or removing one removes both. If neither is drafted, they stay linked in the next draft.</p>
+      <div class="row"><select id="linkA" aria-label="First player" style="min-width:12em;width:auto"></select><span>and</span><select id="linkB" aria-label="Second player" style="min-width:12em;width:auto"></select>
+        <button class="btn primary" id="linkAdd">Link players</button></div>
+      <ul class="note" id="linkList" style="margin:0;padding-left:1.2em"></ul>
+    </div></div>
+
     <div class="panel"><div class="hd"><h2>Draft controls</h2></div><div class="bd">
       <div class="row"><button class="btn" id="undo">Undo last pick</button><button class="btn" id="restartClock">Restart clock</button></div>
       <div class="row"><button class="btn primary" id="closeDraft">Close draft</button><button class="btn" id="reopenDraft">Reopen draft</button></div>

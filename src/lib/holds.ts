@@ -73,6 +73,10 @@ async function tell(orderId: string, kind: string, actor: string, m: ReturnType<
 const remaining = (orderId: string) => installmentsFor(orderId).filter(isOpen).map((i) => `${niceDate(i.due_date)} — ${money(i.amount_cents)}`)
 
 // ---------- the three steps ----------
+/** A checkout that was started but never paid isn't a registration: don't accept, refund or email on it. */
+function mustHavePaid(p: Player) {
+  if (p.status === 'pending') throw new UserError(`This is an unfinished checkout for ${p.first_name} — nothing was paid on it. Look for their paid registration instead.`)
+}
 /** Put a paid player on the league's waitlist: their family's plan payments stop until they're accepted. */
 export async function holdPlayer(opId: string, actor: string) {
   const p = player(opId)
@@ -96,6 +100,7 @@ export async function holdPlayer(opId: string, actor: string) {
 /** Accept a held player: they're in, and the plan picks back up. */
 export async function acceptPlayer(opId: string, actor: string) {
   const p = player(opId)
+  mustHavePaid(p)
   if (p.league_hold !== 'waitlist') throw new UserError(`${p.first_name} isn’t on the waitlist`)
   const o = order(p.order_id)!, c = mustCampaign(o.campaign_id), program = programOf(p)
   db.prepare(`UPDATE order_players SET league_hold = '' WHERE id = ?`).run(p.id)
@@ -124,6 +129,7 @@ export async function acceptPlayer(opId: string, actor: string) {
 /** Not placed: refund everything paid toward the player, in full, and release them. */
 export async function declinePlayer(opId: string, actor: string) {
   const p = player(opId)
+  mustHavePaid(p)
   if (p.league_hold !== 'waitlist') throw new UserError(`Move ${p.first_name} to the waitlist first — only waitlisted players can be refunded here`)
   const o = order(p.order_id)!, c = mustCampaign(o.campaign_id), program = programOf(p), mode = modeOf(o)
   const isPlan = !!(o as { plan?: number }).plan
