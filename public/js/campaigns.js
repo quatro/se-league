@@ -7,7 +7,7 @@
    in a focused dialog, never in a grid of always-open inputs. */
 'use strict';
 
-const CS = { list: [], id: null, data: null, filter: 'paid', busy: false, section: 'details', pf: { q: '', div: '', show: 'signed', who: '', sort: '' }, rf: { q: '', div: '', ans: '' }, rsel: new Set() };
+const CS = { list: [], id: null, data: null, filter: 'paid', busy: false, section: 'details', pf: { q: '', div: '', show: 'signed', who: '', sort: '', age: '' }, rf: { q: '', div: '', ans: '' }, rsel: new Set() };
 try { CS.section = localStorage.getItem('league-reg-section') || 'players'; } catch { /* private mode */ }
 const dollars = (c) => `$${(c / 100).toFixed(2)}`;
 const cash = (c) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
@@ -334,6 +334,7 @@ function playersPanel(d) {
       <select data-pf="show" aria-label="Show">${PL_SHOW.filter(([k]) => spring || !['returners', 'all'].includes(k)).map(([k, l]) => `<option value="${k}" ${CS.pf.show === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select data-pf="sort" aria-label="Order"><option value="">By division</option><option value="old" ${CS.pf.sort === 'old' ? 'selected' : ''}>Sign-up order (first to last)</option><option value="new" ${CS.pf.sort === 'new' ? 'selected' : ''}>Newest sign-ups first</option></select>
       <select data-pf="who" aria-label="New or returning"><option value="">New &amp; returning</option><option value="new" ${CS.pf.who === 'new' ? 'selected' : ''}>New only</option><option value="returning" ${CS.pf.who === 'returning' ? 'selected' : ''}>Returning only</option></select>
+      <select data-pf="age" aria-label="League age" id="plAge"></select>
       <span class="sub" id="plCount"></span></div>
     <div class="scroll"><table class="kt plt" id="plTable"></table></div></div></div>`;
 }
@@ -417,12 +418,13 @@ function payCell(p) {
     default: return p.status === 'returner' ? '<span class="c2">—</span>' : two(st('warn', 'No card'), x.owed ? `${dollars(x.owed)} when offered` : '');
   }
 }
-function shownPlayers() {
-  const d = CS.data, line = CS.section === 'inline', f = line ? { ...CS.pf, show: 'line', who: '', sort: '' } : CS.pf, q = f.q.trim().toLowerCase();
+function shownPlayers(ignoreAge = false) {
+  const d = CS.data, line = CS.section === 'inline', f = line ? { ...CS.pf, show: 'line', who: '', sort: '', age: '' } : CS.pf, q = f.q.trim().toLowerCase();
   const rets = d.roster.returners.filter((x) => x.status !== 'Not returning').map((x) => ({ ...x, est: x.status, id: `r:${x.kid_id}`, status: 'returner', returning: true, program: d.offerings.find((o) => o.id === x.offering_id)?.name ?? x.division, family: x.contact, pay: { state: 'none' } }));
   const pool = f.show === 'returners' ? rets : f.show === 'all' ? [...d.roster.players, ...rets] : d.roster.players;
   return pool.filter((p) => {
     if (f.div && p.offering_id !== f.div) return false;
+    if (f.age && !ignoreAge && String(p.age ?? '?') !== f.age) return false;
     if (f.who === 'new' && p.returning) return false;
     if (f.who === 'returning' && !p.returning) return false;
     if (f.show === 'registered' && (p.status !== 'registered' || p.hold)) return false;
@@ -434,10 +436,21 @@ function shownPlayers() {
   }).sort(f.sort ? (a, b) => (f.sort === 'new' ? -1 : 1) * ((a.signed_up || '9').localeCompare(b.signed_up || '9') || a.name.localeCompare(b.name))
     : (a, b) => a.program.localeCompare(b.program) || (a.status === 'returner') - (b.status === 'returner') || (a.line_pos ?? 0) - (b.line_pos ?? 0) || (a.signed_up || '').localeCompare(b.signed_up || '') || a.name.localeCompare(b.name));
 }
+/* League ages among the players the other filters show, each with its count: "12-year-olds (14)". */
+function renderAgeFilter() {
+  const sel = $('plAge'); if (!sel) return;
+  const n = new Map();
+  for (const p of shownPlayers(true)) { const k = String(p.age ?? '?'); n.set(k, (n.get(k) || 0) + 1); }
+  const cur = CS.pf.age;
+  if (cur && !n.has(cur)) n.set(cur, 0);
+  const keys = [...n.keys()].sort((a, b) => (a === '?') - (b === '?') || +a - +b);
+  sel.innerHTML = `<option value="">All ages</option>${keys.map((k) => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${k === '?' ? 'Age unknown' : `${k}-year-olds`} (${n.get(k)})</option>`).join('')}`;
+}
 function renderPlayers() {
   const el = $('plTable'); if (!el) return;
   const d = CS.data, ps = shownPlayers(), when = (iso) => (iso ? new Date(iso.replace(' ', 'T') + (iso.includes('Z') || iso.includes('+') ? '' : 'Z')).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
   $('plCount').textContent = `${ps.length} ${ps.length === 1 ? 'player' : 'players'}`;
+  renderAgeFilter();
   const fc = (id) => d.waitlist.find((w) => w.offering_id === id)?.forecast;
   const actions = (p) => {
     if (p.status === 'returner') return '';
@@ -462,7 +475,7 @@ function renderPlayers() {
   el.classList.toggle('chrono', chrono);
   el.innerHTML = `<tr>${chrono ? '<th class="num" title="Order they signed up in">#</th>' : ''}<th>Player</th><th>Division</th><th>Registration</th><th>Payment</th><th>Family</th><th>Signed up</th><th></th></tr>`
     + (ps.length ? ps.map((p, i) => `<tr class="${p.status === 'returner' ? 'pending-ret' : ''}">${chrono ? `<td class="num sub">${CS.pf.sort === 'new' ? n - i : i + 1}</td>` : ''}
-      <td>${two(`<button class="linkbtn plname" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.name)}</button>`, `${p.returning ? 'Returning' : 'New'}${p.prior ? ` · ${esc(p.prior)}` : ''}`)}</td>
+      <td>${two(`<button class="linkbtn plname" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.name)}</button>`, `${p.returning ? 'Returning' : 'New'}${p.age != null ? ` · ${p.age}` : ''}${p.prior ? ` · ${esc(p.prior)}` : ''}`)}</td>
       <td>${esc(p.program)}</td><td>${reg(p)}</td><td>${payCell(p)}</td>
       <td>${two(esc(p.family || '—') + roleBadges(CS.data.orders.find((o) => o.id === p.order_id)), [p.phone, p.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>'))}</td>
       <td class="c2" style="white-space:nowrap" title="${esc(when(p.signed_up))}">${p.signed_up ? esc(chrono ? when(p.signed_up) : when(p.signed_up).replace(/,? \d+:\d+ [AP]M$/, '')) : ''}</td>
