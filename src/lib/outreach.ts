@@ -14,8 +14,14 @@ import { e164, isOptedOut, plainText, prettyPhone, quietHours, segments, sendMan
 // kids, with a personal link that opens the registration form already filled
 // in. Sending again later only reaches families who still haven't registered.
 
-/** A group (divisions × statuses), or — when kidIds is set — just those players' parents. */
-export interface Filter { divisionIds: string[]; statuses: Status[]; kidIds?: string[] }
+/**
+ * A group (divisions × statuses × how the family answered the interest check), or — when kidIds is set — just
+ * those players' parents. Answers: 'yes' (said they're playing), 'unsure', 'none' (no answer on record yet).
+ * No answers given means everyone, as before.
+ */
+export type Answer = 'yes' | 'unsure' | 'none'
+export const ANSWERS: readonly Answer[] = ['yes', 'unsure', 'none']
+export interface Filter { divisionIds: string[]; statuses: Status[]; kidIds?: string[]; answers?: Answer[] }
 export type Kind = 'register' | 'interest'
 /** How it goes out: email, text, or both (each family gets whichever they have). */
 export type Channel = 'email' | 'text' | 'both'
@@ -89,8 +95,12 @@ export interface Family { email: string; phone?: string; name: string; kids: Aud
 function filterOf(f: Partial<Filter>): Filter {
   const statuses = (f.statuses?.length ? f.statuses : ['Anticipated', 'Need to contact']).filter((s) => (STATUSES as readonly string[]).includes(s)) as Status[]
   const kidIds = [...new Set(f.kidIds ?? [])].slice(0, 20)
-  return kidIds.length ? { divisionIds: [], statuses, kidIds } : { divisionIds: f.divisionIds ?? [], statuses }
+  if (kidIds.length) return { divisionIds: [], statuses, kidIds }
+  const answers = ANSWERS.filter((a) => f.answers?.includes(a))
+  // All three (or none picked) is the same as no answer filter.
+  return answers.length && answers.length < ANSWERS.length ? { divisionIds: f.divisionIds ?? [], statuses, answers } : { divisionIds: f.divisionIds ?? [], statuses }
 }
+const answerOf = (intent: string): Answer | 'no' => (intent === 'yes' || intent === 'unsure' || intent === 'no' ? intent : 'none')
 
 /**
  * Who a filter reaches: one family per parent (by email, or by mobile when there's no email), plus the kids
@@ -101,18 +111,22 @@ export function audience(seasonId: string, f: Partial<Filter> & { kind?: Kind; c
   // One interest thread per player per season: anyone already asked gets reminders, never a second check.
   const asked = f.kind === 'interest' ? askedKidIds(seasonId) : new Set<string>()
   let alreadyAsked = 0
-  const { divisionIds, statuses, kidIds } = filterOf(f)
+  const { divisionIds, statuses, kidIds, answers } = filterOf(f)
   // Picked players: anyone this season who hasn't registered yet (new or returning, any status).
-  const rows = (kidIds?.length
-    ? db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, d.sort
+  const all = (kidIds?.length
+    ? db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, e.intent, d.sort
       FROM enrollments e JOIN kids k ON k.id = e.kid_id JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id
       WHERE e.season_id = ? AND e.status <> 'Registered' AND k.no_contact = '' AND e.kid_id IN (${kidIds.map(() => '?').join(',')})
       ORDER BY d.sort, t.name, k.name`).all(seasonId, ...kidIds)
-    : db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, d.sort
+    : db.prepare(`SELECT k.id, k.name, d.name AS division, t.name AS team, e.status, e.intent, d.sort
       FROM enrollments e JOIN kids k ON k.id = e.kid_id JOIN divisions d ON d.id = e.division_id LEFT JOIN teams t ON t.id = e.team_id
       WHERE e.season_id = ? AND e.returner = 1 AND k.no_contact = '' AND e.status IN (${statuses.map(() => '?').join(',')})
         ${divisionIds.length ? `AND e.division_id IN (${divisionIds.map(() => '?').join(',')})` : ''}
-      ORDER BY d.sort, t.name, k.name`).all(seasonId, ...statuses, ...divisionIds)) as (AudienceKid & { sort: number })[]
+      ORDER BY d.sort, t.name, k.name`).all(seasonId, ...statuses, ...divisionIds)) as (AudienceKid & { sort: number; intent: string })[]
+  // How many kids in this group fall in each answer cohort, so the composer can show the choices with their sizes.
+  const byAnswer: Record<Answer, number> = { yes: 0, unsure: 0, none: 0 }
+  for (const r of all) { const a = answerOf(r.intent); if (a !== 'no') byAnswer[a]++ }
+  const rows = answers ? all.filter((r) => (answers as string[]).includes(answerOf(r.intent))) : all
   const ch = f.channel ?? 'email'
   const contacts = db.prepare(`SELECT name, email, phone FROM contacts WHERE kid_id = ? AND (email <> '' OR phone <> '') ORDER BY created_at, rowid`)
   const fams = new Map<string, Family>()
@@ -145,7 +159,7 @@ export function audience(seasonId: string, f: Partial<Filter> & { kind?: Kind; c
     if (!reached) missing.push(kid)
   }
   const families = [...fams.values()]
-  return { families, missing, kids: rows.length - alreadyAsked, alreadyAsked, optedOut,
+  return { families, missing, kids: rows.length - alreadyAsked, alreadyAsked, optedOut, byAnswer,
     emails: usesEmail(ch) ? families.filter((x) => x.email).length : 0, texts: families.filter((x) => x.phone).length }
 }
 
@@ -221,7 +235,7 @@ export function preview(inp: OutreachInput) {
   const sample = usesEmail(inp.channel) && fe && c ? compose(inp.subject, inp.body, fe, linkFor(c.slug, 'personal-link'), s.year) : null
   const smsSample = usesText(inp.channel) && fp && c && inp.smsBody?.trim() ? { ...composeSms(inp.smsBody, fp, linkFor(c.slug, 'xxxxxxxxxxxxxxxxxxxxxxxx'), s.year, 'xxxxxxxxxxxxxxxxxxxxxxxx'), to: prettyPhone(fp.phone!) } : null
   return {
-    families: a.families.length, kids: a.kids, reached: a.kids - a.missing.length, missing: a.missing, alreadyAsked: a.alreadyAsked,
+    families: a.families.length, kids: a.kids, reached: a.kids - a.missing.length, missing: a.missing, alreadyAsked: a.alreadyAsked, byAnswer: a.byAnswer,
     emails: a.emails, texts: a.texts, optedOut: a.optedOut, channel: inp.channel ?? 'email',
     to: filterOf(inp).kidIds ? a.families.map((f) => ({ email: f.email, phone: f.phone ? prettyPhone(f.phone) : '', name: f.name })) : undefined,
     sample, smsSample, mail: mailConfigured() ? { from: config.mail.from } : null, sms: smsConfigured(), quiet: quietHours(),
@@ -236,7 +250,7 @@ export function createOutreach(inp: OutreachInput, actor: string): string {
   const a = audience(inp.seasonId, inp)
   if (!a.families.length && a.alreadyAsked && !a.kids) throw new UserError(`${a.alreadyAsked === 1 ? 'This player was' : `All ${a.alreadyAsked} players were`} already asked this season — send a reminder from the Interest check tab instead`)
   const how = inp.channel === 'text' ? 'a mobile number' : inp.channel === 'both' ? 'an email or mobile number' : 'an email'
-  if (!a.families.length) throw new UserError(a.kids ? `None of these families have ${how} on file yet` : filterOf(inp).kidIds ? 'That player is already registered — nothing to send' : 'No returning players match — everyone may already be registered')
+  if (!a.families.length) throw new UserError(a.kids ? `None of these families have ${how} on file yet` : filterOf(inp).kidIds ? 'That player is already registered — nothing to send' : filterOf(inp).answers ? 'No returning players match these answers' : 'No returning players match — everyone may already be registered')
   const id = uid(), ch = inp.channel ?? 'email'
   // The email fields still describe a text-only send (the list and detail views show the subject), so give it one.
   const subject = usesEmail(ch) ? inp.subject.trim() : `Text: ${plainText((inp.smsBody ?? '').trim()).replace(/\s+/g, ' ').slice(0, 80)}`

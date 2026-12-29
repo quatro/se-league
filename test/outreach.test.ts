@@ -93,6 +93,25 @@ test('audience: one message per parent email covering all their kids; registered
   assert.match(p.sample!.text, /• Sam Turner — Majors, Reds\n• Ella Turner — Rookie, Mets/)
 })
 
+test('audience: narrow a registration nudge by the family’s interest answer', () => {
+  const sam = kidId('Sam Turner'), ella = kidId('Ella Turner')
+  db.prepare(`UPDATE enrollments SET intent = 'yes' WHERE kid_id = ?`).run(sam)
+  db.prepare(`UPDATE enrollments SET intent = 'unsure' WHERE kid_id = ?`).run(ella)
+  try {
+    const all = O.audience('2027', {})
+    assert.deepEqual(all.byAnswer, { yes: 1, unsure: 1, none: 1 }) // Nora hasn't answered
+    const kids = (f: Parameters<typeof O.audience>[1]) => O.audience('2027', f).families.flatMap((x) => x.kids.map((k) => k.name))
+    assert.deepEqual([...new Set(kids({ answers: ['yes'] }))], ['Sam Turner'])
+    assert.deepEqual([...new Set(kids({ answers: ['unsure'] }))], ['Ella Turner'])
+    assert.deepEqual(O.audience('2027', { answers: ['none'] }).missing.map((k) => k.name), ['Nora Nobody'])
+    // All three is the same as no filter, and the cohort counts ignore the filter itself.
+    assert.equal(O.audience('2027', { answers: ['yes', 'unsure', 'none'] }).kids, all.kids)
+    assert.deepEqual(O.audience('2027', { answers: ['yes'] }).byAnswer, all.byAnswer)
+    // Only Nora hasn't answered, and there is no one to email for her.
+    assert.throws(() => O.createOutreach(input({ answers: ['none'] }), A), /None of these families/)
+  } finally { db.prepare(`UPDATE enrollments SET intent = '' WHERE kid_id IN (?, ?)`).run(sam, ella) }
+})
+
 test('checks: personal link required, unknown fields refused', () => {
   assert.throws(() => O.createOutreach(input({ body: 'Hi {parent_first}, please register.' }), A), /\{link\}/)
   assert.throws(() => O.createOutreach(input({ body: 'Hi {parent_frist} {link}' }), A), /Unknown field \{parent_frist\}/)

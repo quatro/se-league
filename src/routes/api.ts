@@ -311,7 +311,7 @@ admin.post('/contacts/import', wrap((req) => importContacts(z.object({ text: z.s
 
 // outreach: emailing returning families to register early
 const outreachBody = z.object({ seasonId: z.string(), campaignId: z.string(), subject: z.string().max(300), body: z.string().max(10_000),
-  divisionIds: z.array(z.string()).max(50).default([]), statuses: z.array(z.enum(STATUSES)).max(10).default([]), kidIds: z.array(z.string()).max(20).optional(), kind: z.enum(['register', 'interest']).default('register'),
+  divisionIds: z.array(z.string()).max(50).default([]), statuses: z.array(z.enum(STATUSES)).max(10).default([]), kidIds: z.array(z.string()).max(20).optional(), answers: z.array(z.enum(['yes', 'unsure', 'none'])).max(3).optional(), kind: z.enum(['register', 'interest']).default('register'),
   channel: z.enum(['email', 'text', 'both']).default('email'), smsBody: z.string().max(1600).optional() })
 admin.get('/outreach', wrap((req) => ({
   list: O.listOutreach(String(req.query.season ?? '')), defaults: { subject: O.DEFAULT_SUBJECT, body: O.DEFAULT_BODY, sms: O.SMS_REGISTER },

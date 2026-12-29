@@ -938,6 +938,7 @@ body.viewonly #coachBody:not(.mine) :is(.cvopts,.cvadd,[data-unslot]){display:no
 .orchip span{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:.86rem;font-weight:600;cursor:pointer;background:var(--card)}
 .orchip input:checked+span{background:var(--ink);color:var(--card);border-color:var(--ink)}
 .orchip input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
+.orchip .orn{font-weight:700;opacity:.7;margin-left:2px}
 .orcount{margin-top:10px;padding:10px 12px;border-radius:6px;background:color-mix(in srgb,var(--ok) 8%,var(--card));border:1px solid color-mix(in srgb,var(--ok) 30%,var(--line))}
 #oBody{width:100%;margin-top:10px;font-size:.92rem;line-height:1.5}
 .orfills{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}

@@ -14,7 +14,7 @@ async function loadOutreach() {
     OS.list = o.list; OS.defaults = o.defaults; OS.interest = o.interest; OS.sms = o.sms; OS.unread = o.unread;
     if (!OS.form || OS.form.seasonId !== S.sid) {
       const kind = 'interest', t = savedText(kind);
-      OS.form = { seasonId: S.sid, campaignId: OS.campaigns[0]?.id || '', divisionIds: [], statuses: ['Anticipated', 'Need to contact'], kind, subject: t.subject, body: t.body, smsBody: t.sms, channel: savedChannel(), who: 'group', pickIds: [] };
+      OS.form = { seasonId: S.sid, campaignId: OS.campaigns[0]?.id || '', divisionIds: [], statuses: ['Anticipated', 'Need to contact'], answers: [...ANSWER_ALL], kind, subject: t.subject, body: t.body, smsBody: t.sms, channel: savedChannel(), who: 'group', pickIds: [] };
     }
     if (OS.pendingKid) { Object.assign(OS.form, { who: 'one', pickIds: [OS.pendingKid] }); OS.pendingKid = null; OS.mode = 'compose'; }
     renderOutreach();
@@ -33,6 +33,9 @@ function savedText(kind) {
 function savedChannel() { try { return localStorage.getItem('league-outreach-channel') || 'email'; } catch { return 'email'; } }
 const viaEmail = (c) => c !== 'text', viaText = (c) => c === 'text' || c === 'both';
 const CHANNEL = { email: 'Email', text: 'Text', both: 'Email + text' };
+// Who to nudge, by what the family told us on the interest check (or that they haven't answered).
+const ANSWER_ALL = ['none', 'yes', 'unsure'];
+const ANSWER_CHIP = { none: 'Haven’t answered', yes: 'Said yes, not registered', unsure: 'Not sure yet' };
 function outreachForm() {
   const f = OS.form, el = $('outreachEditor');
   const val = (id) => el.querySelector('#' + id);
@@ -41,7 +44,10 @@ function outreachForm() {
   if (el.querySelector('[data-oall]')) {
     f.divisionIds = el.querySelector('[data-oall]').checked ? [] : [...el.querySelectorAll('[data-odiv]:checked')].map((x) => x.value);
     f.statuses = [...el.querySelectorAll('[data-ostatus]:checked')].map((x) => x.value);
+    if (el.querySelector('[data-oanswer]')) f.answers = [...el.querySelectorAll('[data-oanswer]:checked')].map((x) => x.value);
   }
+  // The answer cohorts only narrow a registration invite; an interest check is how families answer in the first place.
+  f.answers = f.who !== 'one' && f.kind === 'register' && f.answers?.length && f.answers.length < ANSWER_ALL.length ? f.answers : undefined;
   // One player's parents: the server gets kidIds; a group send never carries them.
   f.kidIds = f.who === 'one' ? (f.pickIds || []) : undefined;
   f.subject = val('oSubject').value; f.body = val('oBody').value;
@@ -122,7 +128,9 @@ function renderCompose(ed) {
         <div class="orfield"><span class="setk">Send to</span><div class="orchips">${radio('owho', 'group', 'Families by division', f.who !== 'one')}${radio('owho', 'one', 'One player’s parents', f.who === 'one')}</div></div>
         ${f.who === 'one' ? `<div class="orfield"><span class="setk">Player</span><div>${pickerHtml(f)}</div></div>` : `
         <div class="orfield"><span class="setk">Divisions</span><div class="orchips">${chip('data-oall', '', 'All divisions', !f.divisionIds.length)}${S.st.divisions.map((d) => chip('data-odiv', d.id, d.name, f.divisionIds.includes(d.id))).join('')}</div></div>
-        <div class="orfield"><span class="setk">Returners who are</span><div class="orchips">${chip('data-ostatus', 'Anticipated', 'Anticipated back', f.statuses.includes('Anticipated'))}${chip('data-ostatus', 'Need to contact', 'Need a call', f.statuses.includes('Need to contact'))}</div></div>`}
+        <div class="orfield"><span class="setk">Returners who are</span><div class="orchips">${chip('data-ostatus', 'Anticipated', 'Anticipated back', f.statuses.includes('Anticipated'))}${chip('data-ostatus', 'Need to contact', 'Need a call', f.statuses.includes('Need to contact'))}</div></div>
+        ${f.kind === 'register' ? `<div class="orfield" id="oAnswers" hidden><span class="setk">Their answer</span><div class="orchips">${ANSWER_ALL.map((a) => `<label class="orchip"><input type="checkbox" data-oanswer value="${a}" ${!f.answers || f.answers.includes(a) ? 'checked' : ''}><span>${ANSWER_CHIP[a]} <b class="orn" data-oanswer-n="${a}"></b></span></label>`).join('')}</div></div>
+        <p class="sub" id="oAnswersNote" style="margin:2px 0 8px" hidden>From the interest check. Only players who haven’t registered are ever included.</p>` : ''}`}
         <div id="oCount" class="orcount"></div>
         <p class="sub" style="margin:6px 0 0">${f.who === 'one' ? 'Every parent on file for this player gets their own copy. Registered players are never contacted.' : `One message per parent, covering all their kids${viaText(f.channel) ? ' (a phone two parents share gets one text)' : ''}. Registered kids are left out, so sending again later only reaches families who haven’t ${f.kind === 'interest' ? 'answered or ' : ''}signed up.`}</p>
       </div></section>
@@ -167,6 +175,9 @@ function renderOutreachPreview() {
   const len = $('oSmsLen'), sm = p.smsSample;
   if (len) len.innerHTML = !sm ? 'Counts appear once a family matches.' : sm.segments === 1 ? `${sm.chars} of 160 characters — one text.` : `<span class="warn-text">${sm.chars} characters — sends as <b>${sm.segments} texts</b> each${sm.gsm ? '' : ' (an emoji or special character limits each part to 70 characters)'}.</span> Shorten it to fit one 160-character text.`;
   $('oExport').disabled = !p.families;
+  // Shown once the server reports the cohort sizes (an older server would ignore the choice and send to everyone).
+  ['oAnswers', 'oAnswersNote'].forEach((id) => { const x = $(id); if (x && p.byAnswer) x.hidden = false; });
+  document.querySelectorAll('[data-oanswer-n]').forEach((x) => { const n = p.byAnswer?.[x.dataset.oanswerN]; x.textContent = n == null ? '' : n; });
   $('oCount').innerHTML = p.pick ? '<span class="sub">Search for a player above.</span>'
     : p.to && !p.to.length && p.alreadyAsked ? '<span class="err-text">Already asked this season.</span> <span class="sub">One interest email per player — send a reminder from the Interest check tab instead.</span>'
     : p.to ? (p.to.length ? `<b>Goes to ${plural(p.to.length, 'parent')}:</b> ${p.to.map((x) => `${esc(x.name || 'Parent')} <span class="sub">${[viaEmail(ch) && x.email ? `&lt;${esc(x.email)}&gt;` : '', x.phone ? esc(x.phone) : ''].filter(Boolean).join(' · ')}</span>`).join(', ')}`
@@ -186,7 +197,7 @@ function smsBubble(s) {
 /* The reach card on the main screen: everyone not yet registered, all divisions. */
 async function refreshReach() {
   const f = OS.form; if (!f) return;
-  const r = await call('POST', '/api/admin/outreach/preview', { ...f, kind: 'register', channel: 'both', smsBody: f.smsBody || OS.defaults.sms, kidIds: undefined, divisionIds: [], statuses: ['Anticipated', 'Need to contact'] }).catch(() => null);
+  const r = await call('POST', '/api/admin/outreach/preview', { ...f, kind: 'register', channel: 'both', smsBody: f.smsBody || OS.defaults.sms, kidIds: undefined, answers: undefined, divisionIds: [], statuses: ['Anticipated', 'Need to contact'] }).catch(() => null);
   OS.reach = r || { kids: 0, reached: 0, families: 0, emails: 0, texts: 0, missing: [], mail: null };
   renderReach();
 }
@@ -357,7 +368,7 @@ function renderOutreachList() {
     return `<article class="orcard" data-out="${esc(o.id)}">
       <div class="orcardhd"><span class="chip ${o.kind === 'interest' ? '' : 'good'}">${o.kind === 'interest' ? 'Interest check' : 'Registration invite'}</span><span class="chip">${CHANNEL[o.channel] || 'Email'}</span><span class="sub">${esc(when(o.created_at))}</span></div>
       <h4>${esc(o.subject)}</h4>
-      <p class="sub">${esc(o.campaign)}${o.filter.kidIds?.length ? ` · ${o.filter.kidIds.map((id) => esc(S.st.kids?.find((k) => k.kid_id === id)?.name || 'one player')).join(', ')}’s parents` : o.filter.divisionIds.length ? ` · ${o.filter.divisionIds.map((id) => esc(div(id)?.name || '?')).join(', ')}` : ' · all divisions'}</p>
+      <p class="sub">${esc(o.campaign)}${o.filter.kidIds?.length ? ` · ${o.filter.kidIds.map((id) => esc(S.st.kids?.find((k) => k.kid_id === id)?.name || 'one player')).join(', ')}’s parents` : o.filter.divisionIds.length ? ` · ${o.filter.divisionIds.map((id) => esc(div(id)?.name || '?')).join(', ')}` : ' · all divisions'}${o.filter.answers?.length ? ` · ${o.filter.answers.map((x) => ANSWER_CHIP[x]).join(', ').toLowerCase()}` : ''}</p>
       <div class="orstats">
         <div><b>${o.families}</b><span>parents</span></div>
         ${o.emails ? `<div><b>${o.sent || o.exported}</b><span>${o.sent ? 'emailed' : 'exported'}${o.failed ? ` · <span class="err-text">${o.failed} failed</span>` : ''}${o.queued ? ` · ${o.queued} waiting` : ''}</span></div>` : ''}
@@ -401,7 +412,9 @@ $('outreachEditor').addEventListener('change', (e) => {
   if (e.target.matches('[data-oall]') && e.target.checked) $('outreachEditor').querySelectorAll('[data-odiv]').forEach((x) => (x.checked = false));
   if (e.target.matches('[data-odiv]')) { const any = $('outreachEditor').querySelector('[data-odiv]:checked'); $('outreachEditor').querySelector('[data-oall]').checked = !any; }
   if (e.target.matches('[data-oall]') && !e.target.checked && !$('outreachEditor').querySelector('[data-odiv]:checked')) e.target.checked = true;
-  if (e.target.matches('#oCampaign, [data-odiv], [data-oall], [data-ostatus]')) refreshPreview();
+  // Keep at least one answer picked: unticking the last one ticks it back.
+  if (e.target.matches('[data-oanswer]') && !$('outreachEditor').querySelector('[data-oanswer]:checked')) e.target.checked = true;
+  if (e.target.matches('#oCampaign, [data-odiv], [data-oall], [data-ostatus], [data-oanswer]')) refreshPreview();
   if (e.target.id === 'itDiv') { TR.div = e.target.value; return renderTracker(); }
   if (e.target.name === 'owho') { outreachForm(); OS.form.who = e.target.value; renderOutreach(); refreshPreview(); if (OS.form.who === 'one') $('oKidQ')?.focus(); }
   if (e.target.name === 'okind') { outreachForm(); const k = e.target.value, t = savedText(k); Object.assign(OS.form, { kind: k, subject: t.subject, body: t.body, smsBody: t.sms }); renderOutreach(); refreshPreview(); }
