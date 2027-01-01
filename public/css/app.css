@@ -1411,3 +1411,5 @@ tr.txunread td b{font-weight:800}
 
 /* Draft room: two players who are drafted together */
 .lknote{font-size:.78rem;margin-top:3px;font-weight:600;color:var(--blue)}
+.warnbox.assistnote{border-color:var(--good,#1f7a4d);background:color-mix(in srgb,var(--good,#1f7a4d) 8%,var(--card));font-size:.9rem;line-height:1.45;margin:6px 0}
+.warnbox.assistnote b{display:block;margin-bottom:2px}

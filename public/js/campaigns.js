@@ -144,7 +144,7 @@ function renderCampaigns() {
   const plan = c.plan_installments >= 2 && c.plan_final_date, planWorks = plan && planPreview(sampleTotal(), c.plan_installments, c.plan_final_date);
   // Two kinds of tab: what's happening (sign-ups as they come in) and how the registration is set up.
   // "In line" is the quick list of who's waiting; the waiting line's settings and forecast live under Setup.
-  const LIVE = [['players', 'Players', t.players], ['inline', 'In line', d.roster.players.filter(inLine).length], ...(c.kind === 'spring' && c.season_id ? [['returners', 'Returners not signed up', d.roster.returners.filter((x) => x.status !== 'Not returning').length]] : []), ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length], ['volunteers', 'Volunteers', volunteerFamilies(d).length]];
+  const LIVE = [['players', 'Players', t.players], ['inline', 'In line', d.roster.players.filter(inLine).length], ...(c.kind === 'spring' && c.season_id ? [['returners', 'Returners not signed up', d.roster.returners.filter((x) => x.status !== 'Not returning').length]] : []), ['orders', 'Orders', d.orders.filter((o) => o.status === 'paid').length], ['volunteers', 'Volunteers', volunteerFamilies(d).length], ...(d.assistance ? [['assist', 'Assistance', d.assistance.length]] : [])];
   const SETUP = [['details', 'Details', ''], ['programs', 'Divisions', progOn], ['fees', 'Fees', iOn], ['questions', 'Questions', qOn], ['plan', 'Payment plan', plan ? (planWorks ? 'On' : '!') : 'Off'], ['waitlist', c.kind === 'spring' ? 'Waiting line' : 'Waitlist', waiting]];
   const SECTIONS = [...LIVE, ...SETUP];
   if (!SECTIONS.some(([k]) => k === CS.section)) CS.section = 'players';
@@ -270,6 +270,7 @@ function sectionHtml(s) {
   if (s === 'players') return playersPanel(d);
   if (s === 'inline') return inLinePanel(d);
   if (s === 'returners') return returnersPanel(d);
+  if (s === 'assist') return assistPanel(d);
   return `<div class="panel"><div class="hd"><h2>Orders</h2><div class="row">
       <select id="ordFilter" style="width:auto" aria-label="Show">${[['paid', 'Paid'], ['unsynced', 'Paid, not in SportsEngine'], ['waitlisted', 'Waitlist'], ['pending', 'Checkout in progress'], ['refunded', 'Refunded'], ['cancelled', 'Abandoned'], ['all', 'All']].map(([v, l]) => `<option value="${v}" ${CS.filter === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <a class="btn" href="${esc(CA('/export.csv?unsynced=1'))}">Export new for SportsEngine</a><a class="linkbtn" href="${esc(CA('/export.csv'))}">Export all</a></div></div>
@@ -475,12 +476,62 @@ function renderPlayers() {
   el.classList.toggle('chrono', chrono);
   el.innerHTML = `<tr>${chrono ? '<th class="num" title="Order they signed up in">#</th>' : ''}<th>Player</th><th>Division</th><th>Registration</th><th>Payment</th><th>Family</th><th>Signed up</th><th></th></tr>`
     + (ps.length ? ps.map((p, i) => `<tr class="${p.status === 'returner' ? 'pending-ret' : ''}">${chrono ? `<td class="num sub">${CS.pf.sort === 'new' ? n - i : i + 1}</td>` : ''}
-      <td>${two(`<button class="linkbtn plname" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.name)}</button>`, `${p.returning ? 'Returning' : 'New'}${p.age != null ? ` · ${p.age}` : ''}${p.prior ? ` · ${esc(p.prior)}` : ''}`)}</td>
+      <td>${two(`<button class="linkbtn plname" ${p.kid_id ? `data-kid="${esc(p.kid_id)}"` : 'disabled'}>${esc(p.name)}</button>`, `${p.returning ? 'Returning' : 'New'}${p.age != null ? ` · ${p.age}` : ''}${p.prior ? ` · ${esc(p.prior)}` : ''}${p.assisted ? ' · <span class="chip good" title="Fayette County assistance: registration fee covered">Assistance</span>' : ''}`)}</td>
       <td>${esc(p.program)}</td><td>${reg(p)}</td><td>${payCell(p)}</td>
       <td>${two(esc(p.family || '—') + roleBadges(CS.data.orders.find((o) => o.id === p.order_id)), [p.phone, p.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>'))}</td>
       <td class="c2" style="white-space:nowrap" title="${esc(when(p.signed_up))}">${p.signed_up ? esc(chrono ? when(p.signed_up) : when(p.signed_up).replace(/,? \d+:\d+ [AP]M$/, '')) : ''}</td>
       <td style="white-space:nowrap">${actions(p)}</td></tr>`).join('')
       : `<tr><td colspan="${chrono ? 8 : 7}" class="note">${CS.section === 'inline' ? 'Nobody is in line.' : CS.pf.show === 'returners' ? 'Every returner we’re holding a seat for has registered.' : 'No players match.'}</td></tr>`);
+}
+
+/* Fayette County assistance: players the city approved this season. They pay only the fees tagged assist-pays
+   (LFUCG); the registration fee is covered. A new player is added by name alone and recognized when their family registers. */
+function assistPanel(d) {
+  const xs = d.assistance || [], pays = d.assistPays || [], edit = canEdit();
+  const payTxt = pays.length ? pays.map((i) => `${esc(i.name)} (${dollars(i.price_cents)})`).join(' + ') : '';
+  const when = (x) => (x ? new Date(x.replace(' ', 'T') + (/[Z+]/.test(x) ? '' : 'Z')).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '');
+  const reg = (x) => x.registration ? `${st('ok', 'Registered')}<div class="c2">${x.registration.assisted ? `Paid ${dollars(x.registration.cents)} · ${when(x.registration.at)}` : `<span class="warn-text">Registered before approval — paid ${dollars(x.registration.cents)}</span>`}</div>` : `${st('muted', 'Not registered yet')}`;
+  return `<div class="panel"><div class="hd"><h2>Fayette County assistance</h2>${edit ? '<button class="btn primary" data-act="addAssist">Add approved player</button>' : ''}</div><div class="bd">
+    <p class="note">When the city emails that a player is approved, add them here. When their family registers them, the registration fee is covered${payTxt ? ` and they pay only <b>${payTxt}</b>` : ''}. Returning players are picked from the roster; a new player needs their name and birthdate, and is recognized when the family enters both on the form.</p>
+    ${pays.length ? '' : `<p class="err-text">No fee is tagged <code>assist-pays</code>, so approved players would pay nothing at all. Under Setup → Fees, give the LFUCG fee the tag <code>assist-pays</code>.</p>`}
+    <div class="scroll"><table class="kt plt"><tr><th>Player</th><th>Approved</th><th>Registration</th><th>Family on file</th><th></th></tr>
+    ${xs.length ? xs.map((x) => `<tr><td>${two(`<button class="linkbtn plname" data-kid="${esc(x.kid_id)}">${esc(x.name)}</button>`, x.status ? `${x.returning ? 'Returning' : 'New'}${x.age != null ? ` · ${x.age}` : ''}${x.division ? ` · ${esc(x.division)}` : ''}${x.team ? ` · ${esc(x.team)}` : ''}` : `New${x.age != null ? ` · ${x.age}` : ''}${x.birthdate ? ` · born ${esc(x.birthdate)}` : ''}`)}</td>
+      <td>${two(esc(when(x.approved_at)), esc([x.approved_by.split('@')[0], x.note].filter(Boolean).join(' · ')))}</td>
+      <td>${reg(x)}</td>
+      <td>${x.contact ? two(esc(x.contact.name || '—'), [x.contact.phone, x.contact.email].filter(Boolean).map((v) => `<span class="nw">${esc(v)}</span>`).join('<br>')) : '<span class="c2">—</span>'}</td>
+      <td>${edit ? `<button class="mini" data-unassist="${esc(x.kid_id)}" data-who="${esc(x.name)}">Remove</button>` : ''}</td></tr>`).join('')
+      : '<tr><td colspan="5" class="note">No approved players yet.</td></tr>'}</table></div></div></div>`;
+}
+function assistDialog() {
+  const sid = CS.data.campaign.season_id;
+  openDialog(`<form class="dlg" id="asForm"><h2>Add an approved player</h2>
+    <div class="row volchips" role="radiogroup"><label class="chk"><input type="radio" name="askind" value="ret" checked> <span>Returning player</span></label><label class="chk"><input type="radio" name="askind" value="new"> <span>New player</span></label></div>
+    <div id="asRet">${fld('Find the player', '<input type="search" id="asQ" placeholder="Type a name" autocomplete="off">')}<ul class="pickl" id="asHits"></ul></div>
+    <div id="asNew" hidden><div class="row">${fld('First name', '<input type="text" name="first" autocomplete="off">')}${fld('Last name', '<input type="text" name="last" autocomplete="off">')}</div>
+      ${fld('Birthdate', '<input type="date" name="dob">')}
+      <p class="sub">When the family registers a player with this name and birthdate, the fee is covered.</p></div>
+    ${fld('Note', '<input type="text" name="note" placeholder="Optional, e.g. city email Jan 5">')}
+    <div class="row"><span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" type="submit" id="asGo" disabled>Mark approved</button></div></form>`, (dl) => {
+    const f = dl.querySelector('#asForm'); let pick = null, seq = 0;
+    const ready = () => { dl.querySelector('#asGo').disabled = f.elements.askind.value === 'ret' ? !pick : !(f.elements.first.value.trim() && f.elements.last.value.trim() && f.elements.dob.value); };
+    f.addEventListener('change', (e) => { if (e.target.name === 'askind') { dl.querySelector('#asRet').hidden = e.target.value !== 'ret'; dl.querySelector('#asNew').hidden = e.target.value !== 'new'; } ready(); });
+    f.addEventListener('input', async (e) => {
+      ready();
+      if (e.target.id !== 'asQ') return;
+      const q = e.target.value.trim(), n = ++seq; pick = null; ready();
+      if (q.length < 2) { dl.querySelector('#asHits').innerHTML = ''; return; }
+      const hits = await call('GET', `/api/admin/kids/search?q=${encodeURIComponent(q)}`).catch(() => []);
+      if (n !== seq) return;
+      dl.querySelector('#asHits').innerHTML = hits.length ? hits.map((k) => `<li><button type="button" class="linkbtn" data-aspick="${esc(k.id)}">${esc(k.name)}</button> <span class="sub">${esc(k.birthdate || '')}</span></li>`).join('') : '<li class="sub">No player by that name — add them as a new player.</li>';
+    });
+    f.addEventListener('click', (e) => { const b = e.target.closest('[data-aspick]'); if (!b) return; pick = b.dataset.aspick; dl.querySelectorAll('[data-aspick]').forEach((x) => x.classList.toggle('on', x === b)); dl.querySelector('#asQ').value = b.textContent; ready(); });
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const ret = f.elements.askind.value === 'ret';
+      const body = { seasonId: sid, note: f.elements.note.value, ...(ret ? { kidId: pick } : { first: f.elements.first.value, last: f.elements.last.value, birthdate: f.elements.dob.value }) };
+      if (await act('POST', '/api/admin/assistance', body)) { dl.close(); loadCampaigns(); }
+    };
+  });
 }
 
 /* Test (sandbox) or live payments, for every new checkout. Orders already made keep their own account. */
@@ -981,6 +1032,11 @@ $('campEditor').addEventListener('click', async (e) => {
   if (t.matches('[data-note]')) return openNote(t.closest('td'));
   if (t.matches('[data-emails]')) return emailsDialog(t.closest('[data-ord]').dataset.ord);
   if (t.dataset.hold) return holdDialog(t.dataset.hold, t.dataset.who);
+  if (t.dataset.unassist) {
+    if (!confirm(`Remove ${t.dataset.who}'s Fayette County assistance approval? A registration already made keeps what it paid.`)) return;
+    if (await act('DELETE', `/api/admin/assistance/${encodeURIComponent(CS.data.campaign.season_id)}/${encodeURIComponent(t.dataset.unassist)}`)) loadCampaigns();
+    return;
+  }
   if (t.dataset.haccept) { t.disabled = true; if (await act('POST', CA(`/players/${encodeURIComponent(t.dataset.haccept)}/accept`), {})) loadCampaigns(); else t.disabled = false; return; }
   if (t.dataset.hdecline) return declineDialog(t.dataset.hdecline, t.dataset.who);
   if (t.matches('[data-notesave],[data-notecancel]')) return saveNote(t.closest('td'), t.matches('[data-notesave]'));
@@ -1016,6 +1072,7 @@ $('campEditor').addEventListener('click', async (e) => {
   if (a === 'fromSeason') { if (await act('POST', CA('/programs-from-season'), {}, 'Divisions added')) loadCampaigns(); return; }
   // "Add" opens an empty form; nothing is created until Save.
   if (a === 'addProg') return programDialog({ id: null, name: '', description: '', division_id: null, min_age: null, max_age: null, capacity: null, reg_mode: 'open', when_full: 'waitlist', protect_at: null, guard: null });
+  if (a === 'addAssist') return assistDialog();
   if (a === 'addItem') return itemDialog({ id: null, name: '', description: '', price_cents: 0, required: false, max_qty: 1, offering_ids: [], tag: '', active: true });
   if (a === 'addQ') {
     const scope = t.dataset.scope, last = Math.max(0, ...d.questions.filter((x) => x.scope === scope).map((x) => x.sort));

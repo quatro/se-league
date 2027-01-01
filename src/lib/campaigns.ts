@@ -5,6 +5,7 @@ import {
   UserError, type Kid, type Season,
 } from './league.js'
 import { addContact } from './contacts.js'
+import { ASSIST_LABEL, ASSIST_PAYS, assistanceList, assistedKid } from './assistance.js'
 import { telOf } from './text.js'
 export { telOf }
 import { notifyCoaches } from './coaches.js'
@@ -208,7 +209,7 @@ export function publicCampaign(slugStr: string, preview = false) {
         // Where a new family would land in line, and how far down the line we expect room (returners who won't be back).
         line: f ? { ahead: lineIds(o.id).length, likely: f.room } : null }
     }),
-    items: items(c.id).filter((i) => i.active).map((i) => ({ id: i.id, name: i.name, description: i.description, price_cents: i.price_cents, required: !!i.required, max_qty: i.max_qty, offering_ids: J<string[]>(i.offering_ids, []) })),
+    items: items(c.id).filter((i) => i.active).map((i) => ({ id: i.id, name: i.name, description: i.description, price_cents: i.price_cents, required: !!i.required, max_qty: i.max_qty, offering_ids: J<string[]>(i.offering_ids, []), ...(i.tag === ASSIST_PAYS ? { assist_pays: true } : {}) })),
     questions: questions(c.id).filter((q) => q.active).map((q) => ({ id: q.id, scope: q.scope, label: q.label, help: q.help, type: q.type, options: J<string[]>(q.options, []), required: !!q.required, offering_ids: J<string[]>(q.offering_ids, []), new_only: !!q.new_only })),
     stripe: stripeConfigured() ? stripeMode() : null,
     // Interest-free installments the family can choose at checkout (the form shows the schedule; checkout re-checks it).
@@ -590,7 +591,9 @@ function checkAnswer(q: Question, v: unknown, who: string): unknown {
 export interface Quote {
   campaign: Campaign; season: Season
   guardian: CheckoutInput['guardian']; answers: Record<string, unknown>
-  players: { input: CheckoutInput['players'][number]; returning: string; offering: Offering; age: number | null; waitlisted: boolean; heldSeat: boolean; answers: Record<string, unknown>; lines: { item: Item; qty: number }[]
+  players: { input: CheckoutInput['players'][number]; returning: string; offering: Offering; age: number | null; waitlisted: boolean; heldSeat: boolean; answers: Record<string, unknown>
+    /** Covered fees are kept (at $0) so the records show what assistance paid for. */ lines: { item: Item; qty: number; waived?: boolean }[]
+    /** Approved for Fayette County assistance: the kid it's for. */ assistKid: string | null
     /** Joins the line with a card saved: charged only when the league accepts them. */ early: boolean
     /** Joins the waitlist paying today (at least the plan minimum); refunded in full if not placed. */ deposit: boolean }[]
   total: number
@@ -667,12 +670,14 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
     const deposit = waitlisted && c.kind === 'spring' && !!c.line_deposit && stripeConfigured()
     // In line with a card saved: charged only if the league lets them in.
     const early = waitlisted && !deposit && c.kind === 'spring' && !!c.line_card && stripeConfigured()
-    const lines: { item: Item; qty: number }[] = []
+    // Fayette County assistance: the required fees are covered, except the ones tagged to still be paid (LFUCG).
+    const assistKid = assistedKid(c.season_id, p.firstName, p.lastName, dob, returning || null)
+    const lines: { item: Item; qty: number; waived?: boolean }[] = []
     for (const it of its.filter((i) => appliesTo(i.offering_ids, o.id))) {
       let qty = Math.floor(Number(p.items?.[it.id] ?? 0)) || 0
       if (it.required) qty = 1
       if (qty < 0 || qty > it.max_qty) throw new UserError(`${name}: ${it.name} — choose up to ${it.max_qty}`)
-      if (qty) lines.push({ item: it, qty })
+      if (qty) lines.push({ item: it, qty, ...(assistKid && it.required && it.tag !== ASSIST_PAYS ? { waived: true } : {}) })
     }
     const answers: Record<string, unknown> = {}
     // A confirmed returner already told us about their baseball last season.
@@ -687,9 +692,9 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
       if (typeof p.tryout !== 'boolean') throw new UserError(`${name}: ${gc === 'minors' ? 'say whether they’ll try out for Majors' : 'say whether they want to be considered for Majors'}`)
       answers[TRYOUT_ANSWER] = p.tryout
     } else if (tc === 'group' && !gc) answers[TRYOUT_ANSWER] = true
-    out.push({ input: { ...p, birthdate: dob }, returning, offering: o, age, waitlisted, heldSeat: ownSeat, answers, lines, early, deposit })
+    out.push({ input: { ...p, birthdate: dob }, returning, offering: o, age, waitlisted, heldSeat: ownSeat, answers, lines, early, deposit, assistKid })
   }
-  const cost = (p: Quote['players'][number]) => p.lines.reduce((b, l) => b + l.item.price_cents * l.qty, 0)
+  const cost = (p: Quote['players'][number]) => p.lines.reduce((b, l) => b + lineCents(l), 0)
   const pays = (p: Quote['players'][number]) => !p.waitlisted || p.deposit
   const total = out.filter(pays).reduce((a, p) => a + cost(p), 0)
   const earlyTotal = out.filter((p) => p.early).reduce((a, p) => a + cost(p), 0)
@@ -698,7 +703,7 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
     const days = c.plan_down_cents ? downPayDays(c.plan_final_date) : payDays(c.plan_installments, c.plan_final_date)
     if (inp.payDay && !days.includes(inp.payDay)) throw new UserError('That payment day doesn’t fit this plan — please pick an earlier day of the month')
     // Down-payment plans: at least plan_down_cents per player being charged today (3 kids × $50 = $150).
-    const minDown = out.filter((p) => pays(p) && cost(p) > 0).reduce((a, p) => a + downFor(c, p.returning), 0)
+    const minDown = out.filter((p) => pays(p) && cost(p) > 0).reduce((a, p) => a + Math.min(downFor(c, p.returning), cost(p)), 0)
     if (c.plan_down_cents && inp.downCents != null && inp.downCents < minDown) throw new UserError(`The payment plan needs at least ${'$' + (minDown / 100).toFixed(minDown % 100 ? 2 : 0)} today`)
     if (c.plan_down_cents && inp.downCents != null && inp.downCents >= total) throw new UserError('That pays the whole amount — choose “Pay in full” instead')
     // Down-payment campaigns offer two plans: the suggested 3 payments (a third today), or just the per-player minimum today.
@@ -707,6 +712,10 @@ export function quote(slugStr: string, inp: CheckoutInput, admin = false): Quote
   }
   return { campaign: c, season: s, guardian: g, answers: familyAnswers, players: out, total, earlyTotal, plan }
 }
+
+/** What one line costs the family: nothing for a fee that assistance covers. */
+const lineCents = (l: { item: Item; qty: number; waived?: boolean }) => (l.waived ? 0 : l.item.price_cents * l.qty)
+const lineName = (l: { item: Item; waived?: boolean }) => (l.waived ? `${l.item.name} (covered by ${ASSIST_LABEL})` : l.item.name)
 
 /** The payment page didn't open: drop the order, so a retry doesn't leave an unpaid copy on the lists. */
 async function orCancel<T>(orderId: string, session: Promise<T>): Promise<T> {
@@ -740,11 +749,12 @@ export async function startCheckout(slugStr: string, inp: CheckoutInput, baseUrl
       .run(orderId, q.campaign.id, q.total > 0 || anyEarly ? 'pending' : allWaitlisted ? 'waitlisted' : 'pending', JSON.stringify(q.guardian), JSON.stringify(q.answers), q.total, q.total > 0 || anyEarly ? mode : null)
     for (const p of q.players) {
       const pid = uid()
-      db.prepare(`INSERT INTO order_players (id, order_id, first_name, last_name, birthdate, gender, offering_id, status, answers, prior_match, held_seat, early) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(pid, orderId, p.input.firstName.trim(), p.input.lastName.trim(), p.input.birthdate, p.input.gender ?? '', p.offering.id, p.early ? 'held' : p.waitlisted && !p.deposit ? 'waitlisted' : 'pending', JSON.stringify(p.answers), p.returning, p.heldSeat ? 1 : 0, p.early ? 1 : 0)
+      db.prepare(`INSERT INTO order_players (id, order_id, first_name, last_name, birthdate, gender, offering_id, status, answers, prior_match, held_seat, early, kid_id, assisted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(pid, orderId, p.input.firstName.trim(), p.input.lastName.trim(), p.input.birthdate, p.input.gender ?? '', p.offering.id, p.early ? 'held' : p.waitlisted && !p.deposit ? 'waitlisted' : 'pending', JSON.stringify(p.answers), p.returning, p.heldSeat ? 1 : 0, p.early ? 1 : 0,
+          p.assistKid, p.assistKid ? 1 : 0)
       if (p.deposit) db.prepare(`UPDATE order_players SET league_hold = 'waitlist' WHERE id = ?`).run(pid)
       for (const l of p.lines) db.prepare('INSERT INTO order_lines (order_id, order_player_id, item_id, name, tag, unit_cents, qty, charged) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(orderId, pid, l.item.id, l.item.name, l.item.tag, l.item.price_cents, l.qty, (p.waitlisted && !p.deposit) || p.early ? 0 : 1)
+        .run(orderId, pid, l.item.id, lineName(l), l.waived ? 'assistance' : l.item.tag, l.waived ? 0 : l.item.price_cents, l.qty, (p.waitlisted && !p.deposit) || p.early ? 0 : 1)
     }
     if (q.plan) createPlan(orderId, q.plan)
   })()
@@ -768,7 +778,7 @@ export async function startCheckout(slugStr: string, inp: CheckoutInput, baseUrl
     return { orderId, url: session.url }
   }
   const chargeNow = q.players.filter((p) => !p.waitlisted || p.deposit) // a waitlist deposit is paid today too
-  const lines: LineItem[] = chargeNow.flatMap((p) => p.lines.map((l) => ({
+  const lines: LineItem[] = chargeNow.flatMap((p) => p.lines.filter((l) => !l.waived).map((l) => ({
     name: `${l.item.name} — ${p.input.firstName.trim()} ${p.input.lastName.trim()}`, description: p.offering.name, unitCents: l.item.price_cents, qty: l.qty,
   })))
   const names = chargeNow.map((p) => `${p.input.firstName.trim()} ${p.input.lastName.trim()}`).join(', ')
@@ -790,6 +800,9 @@ export async function startCheckout(slugStr: string, inp: CheckoutInput, baseUrl
  * place: the returning player the family confirmed, else a name + birthdate match.
  */
 function kidFor(p: OrderPlayer): Kid {
+  // Matched at checkout (an approved assistance player, possibly added by name only): that kid, birthdate filled in.
+  const pre = p.kid_id ? (db.prepare('SELECT * FROM kids WHERE id = ?').get(p.kid_id) as Kid | undefined) : undefined
+  if (pre) { if (!pre.birthdate) db.prepare('UPDATE kids SET birthdate = ? WHERE id = ?').run(p.birthdate, pre.id); return pre }
   const confirmed = p.prior_match && p.prior_match !== 'new' ? (db.prepare('SELECT * FROM kids WHERE id = ?').get(p.prior_match) as Kid | undefined) : undefined
   if (confirmed) {
     if (!confirmed.birthdate) db.prepare('UPDATE kids SET birthdate = ? WHERE id = ?').run(p.birthdate, confirmed.id)
@@ -1202,6 +1215,9 @@ export function adminCampaign(id: string) {
   const ecount = orderEmailCounts(id)
   return {
     roster: roster(c, os, ps, lines, offs, pos),
+    // Fayette County assistance for the season (spring league): who's approved and whether they've registered.
+    assistance: c.kind === 'spring' && c.season_id ? assistanceList(c.season_id) : null,
+    assistPays: items(id).filter((i) => i.active && i.tag === ASSIST_PAYS).map((i) => ({ name: i.name, price_cents: i.price_cents })),
     churn: churnTable(c), defaultLineMessage: DEFAULT_LINE_MESSAGE,
     campaign: c, waitlist, mail: mailConfigured(), offerHours: OFFER_HOURS, url: `${config.baseUrl}/register/${c.slug}`, stripe: stripeConfigured() ? stripeMode() : null, webhook: !!config.stripe.webhookSecret,
     payments: { mode: stripeMode(), testKey: !!stripeKeys().test, liveWhy: liveReady() },
@@ -1262,7 +1278,7 @@ function roster(c: Campaign, os: Order[], ps: OrderPlayer[], lines: Line[], offs
       status: reg, line_pos: pos.get(p.id) ?? null, offer_expires_at: p.offer_expires_at, offer_url: p.status === 'offered' && p.offer_token ? offerLink(c, p.offer_token, config.baseUrl) : null,
       error: p.early_error || '', signed_up: o.created_at, family: `${g.firstName ?? ''} ${g.lastName ?? ''}`.trim(), email: g.email ?? '', phone: g.phone ?? '',
       hold: p.status === 'pending' ? '' : (p as OrderPlayer & { league_hold?: string }).league_hold || '', // unpaid checkouts aren't in line refunded: (p as OrderPlayer & { refunded_cents?: number }).refunded_cents || 0,
-      test: o.stripe_mode === 'test', in_se: !!o.se_synced_at, pay, fee, family_plan: !!plan && ps.filter((x) => x.order_id === o.id && x.status === 'registered').length > 1,
+      test: o.stripe_mode === 'test', in_se: !!o.se_synced_at, assisted: !!(p as OrderPlayer & { assisted?: number }).assisted, pay, fee, family_plan: !!plan && ps.filter((x) => x.order_id === o.id && x.status === 'registered').length > 1,
     }
   })
   // Returners still expected (spring, tied to a season): who we're holding seats for and haven't heard from.
@@ -1303,7 +1319,7 @@ export function exportRows(id: string, onlyUnsynced: boolean): (string | number 
   const itemNames = a.items.map((i) => i.name)
   const fmt = (v: unknown) => (Array.isArray(v) ? v.join('; ') : v === true ? 'Yes' : v == null ? '' : String(v))
   const head = ['Order', 'Order status', 'Paid at', 'In SportsEngine', 'Player first name', 'Player last name', 'Birthdate', 'Gender', 'Program', 'Player status', 'Played last season',
-    'Parent first name', 'Parent last name', 'Email', 'Phone', 'Address', 'City', 'State', 'Zip', ...itemNames, 'Amount paid', 'Trying out for Majors', ...fq.map((q) => q.label), ...pq.map((q) => q.label)]
+    'Parent first name', 'Parent last name', 'Email', 'Phone', 'Address', 'City', 'State', 'Zip', ...itemNames, 'Amount paid', 'Trying out for Majors', ...fq.map((q) => q.label), ...pq.map((q) => q.label), ASSIST_LABEL]
   const rows: (string | number | null)[][] = [head]
   for (const o of a.orders) {
     if (!['paid', 'waitlisted'].includes(o.status) || (onlyUnsynced && o.se_synced_at)) continue
@@ -1316,7 +1332,7 @@ export function exportRows(id: string, onlyUnsynced: boolean): (string | number 
         ...itemNames.map((n) => p.lines.filter((l) => l.name === n).reduce((s, l) => s + l.qty, 0) || ''),
         (p.lines.filter((l) => l.charged).reduce((s, l) => s + l.unit_cents * l.qty, 0) / 100).toFixed(2),
         ans[TRYOUT_ANSWER] === true ? 'Yes' : ans[TRYOUT_ANSWER] === false ? 'No' : '',
-        ...fq.map((q) => fmt(fans[q.id])), ...pq.map((q) => fmt(ans[q.id]))])
+        ...fq.map((q) => fmt(fans[q.id])), ...pq.map((q) => fmt(ans[q.id])), (p as { assisted?: number }).assisted ? 'Yes' : ''])
     }
   }
   return rows
@@ -1332,7 +1348,7 @@ export function seedDefaults(campaignId: string, actor: string) {
   const c = mustCampaign(campaignId)
   if (items(c.id).length || questions(c.id).length) return
   saveItem(c.id, null, { name: 'Registration fee', price_cents: 20000, required: true, sort: 1 }, actor)
-  saveItem(c.id, null, { name: 'LFUCG', price_cents: 500, required: true, sort: 2 }, actor)
+  saveItem(c.id, null, { name: 'LFUCG', price_cents: 500, required: true, sort: 2, tag: ASSIST_PAYS }, actor) // still paid by Fayette County assistance players
   saveItem(c.id, null, { name: 'Value card', description: VALUE_CARD, price_cents: 6000, sort: 3 }, actor)
   saveQuestion(c.id, null, { scope: 'player', type: 'select', label: 'Baseball experience', options: ['First season', '1–2 seasons', '3+ seasons', 'Travel / select ball'], required: true, new_only: true, sort: 1 }, actor)
   saveQuestion(c.id, null, { scope: 'player', type: 'text', label: 'Last team played for (if any)', new_only: true, sort: 2 }, actor)

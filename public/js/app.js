@@ -966,7 +966,7 @@ const TAB_PATH = { seats: 'seats', drafts: 'drafts', coach: 'coach', campaigns: 
   seasons: 'season', divisions: 'season/divisions', kids: 'season/players', users: 'users', settings: 'settings', log: 'activity' };
 const PATH_TAB = Object.fromEntries(Object.entries(TAB_PATH).map(([k, v]) => [v, k]));
 // Registration sections read like their tab labels in the address.
-const SEC_PATH = { waitlist: 'waiting-line', programs: 'divisions', plan: 'payment-plan' };
+const SEC_PATH = { assist: 'assistance', waitlist: 'waiting-line', programs: 'divisions', plan: 'payment-plan' };
 const PATH_SEC = Object.fromEntries(Object.entries(SEC_PATH).map(([k, v]) => [v, k]));
 function parseRoute() {
   const parts = location.pathname.replace(/^\/+|\/+$/g, '').split('/').map((x) => { try { return decodeURIComponent(x); } catch { return x; } });

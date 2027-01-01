@@ -690,3 +690,16 @@ db.exec(`CREATE TABLE IF NOT EXISTS coach_digest (
   sent_at    TEXT
 )`)
 db.exec(`CREATE INDEX IF NOT EXISTS coach_digest_open ON coach_digest(sent_at, day)`)
+// Fayette County registration assistance: players the city approved for a season. They pay only the
+// fees tagged 'assist-pays' (LFUCG); the rest is covered. A new player is added by name alone and
+// recognised when their family registers them.
+db.exec(`CREATE TABLE IF NOT EXISTS assistance (
+  id          TEXT PRIMARY KEY,
+  season_id   TEXT NOT NULL REFERENCES seasons(id),
+  kid_id      TEXT NOT NULL REFERENCES kids(id) ON DELETE CASCADE,
+  approved_at TEXT NOT NULL DEFAULT (datetime('now')),
+  approved_by TEXT NOT NULL DEFAULT '',
+  note        TEXT NOT NULL DEFAULT '',
+  UNIQUE (season_id, kid_id)
+)`)
+addColumn('order_players', 'assisted', `INTEGER NOT NULL DEFAULT 0`)

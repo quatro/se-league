@@ -221,7 +221,25 @@ async function lookupReturning(sec) {
   sec._pendingAsk = !!r.matches.length && !sec._returning && sec._asked !== key;
   if (sec._pendingAsk) sec._askKey = key;
   maybeAsk(sec);
+  lookupAssist(sec);
 }
+/* Fayette County assistance: once we know the player, ask whether the league has them marked as approved.
+   If so the registration fee is covered and the family pays only the LFUCG fee (checkout decides again). */
+async function lookupAssist(sec) {
+  const v = (n) => sec.querySelector(`[name=${n}]`).value.trim();
+  const q = { first: v('first'), last: v('last'), dob: v('dob'), returning: sec._returning || '' };
+  const key = JSON.stringify(q);
+  if (key === sec._assistKey) return;
+  sec._assistKey = key;
+  const r = q.first && q.last && /^(19|20)\d{2}-\d{2}-\d{2}$/.test(q.dob)
+    ? await call('GET', `/api/register/${encodeURIComponent(slug)}/assist?${new URLSearchParams(q)}`).catch(() => ({ assisted: false })) : { assisted: false };
+  if (sec._assistKey !== key) return;
+  if (!!r.assisted === !!sec._assist) return;
+  sec._assist = !!r.assisted;
+  renderPlayer(sec); renderSummary();
+}
+/* A fee assistance covers for this player: every required fee except the one they still pay (LFUCG). */
+const covered = (sec, i) => !!sec._assist && i.required && !i.assist_pays;
 /* Don't interrupt typing: ask once they've left the name and birthdate fields (or paused on a complete birthdate). */
 function maybeAsk(sec) {
   clearTimeout(sec._askT);
@@ -384,6 +402,7 @@ function askReturning(sec) {
    new-player questions, then put them on the first thing still needed and say what's left. */
 function answerReturning(sec, value) {
   sec._returning = value;
+  lookupAssist(sec);
   const m = matchOf(sec);
   renderPlayer(sec);
   if (m) {
@@ -452,7 +471,8 @@ function renderPlayer(sec) {
   // Required fees need no answer: one line. The add-ons they can choose get a row each.
   const req = its.filter((i) => i.required), opt = its.filter((i) => !i.required);
   sec.querySelector('.items').innerHTML = its.length ? `<b style="font-size:.88rem">Fees &amp; add-ons${waits && !C.campaign.lineDeposit ? ' <span class="sub">(charged only if a spot opens up)</span>' : ''}</b>`
-    + (req.length ? `<div class="itemrow reqrow"><div><span class="sub">Included:</span> ${req.map((i) => `${esc(i.name)} <span class="sub">${money(i.price_cents)}</span>`).join('<span class="dotsep">·</span>')}</div><span class="price">${money(req.reduce((a, i) => a + i.price_cents, 0))}</span></div>` : '')
+    + (sec._assist ? `<div class="warnbox assistnote" role="status"><b>Fayette County assistance — approved.</b> We have ${esc(first || 'this player')} marked as approved for the county’s assistance program, so the registration fee is covered.${req.some((i) => i.assist_pays) ? ` You pay only the ${req.filter((i) => i.assist_pays).map((i) => `${esc(i.name)} fee (${money(i.price_cents)})`).join(' and ')}.` : ''}</div>` : '')
+    + (req.length ? `<div class="itemrow reqrow"><div><span class="sub">Included:</span> ${req.map((i) => covered(sec, i) ? `<s>${esc(i.name)} <span class="sub">${money(i.price_cents)}</span></s> <span class="sub">covered</span>` : `${esc(i.name)} <span class="sub">${money(i.price_cents)}</span>`).join('<span class="dotsep">·</span>')}</div><span class="price">${money(req.reduce((a, i) => a + (covered(sec, i) ? 0 : i.price_cents), 0))}</span></div>` : '')
     + opt.map((i) => `<div class="itemrow"><div><b>${esc(i.name)}</b>${i.required ? ' <span class="sub">required</span>' : ''}${i.description ? `<div class="sub">${esc(i.description)}</div>` : ''}</div>
       <div class="row" style="flex-wrap:nowrap">${i.required ? '<span class="sub">×1</span>' : i.max_qty > 1
         ? `<select data-item="${esc(i.id)}" aria-label="${esc(i.name)} quantity">${Array.from({ length: i.max_qty + 1 }, (_, n) => `<option ${prevQ[i.id] === n ? 'selected' : ''}>${n}</option>`).join('')}</select>`
@@ -589,7 +609,7 @@ function playerCost(sec, p) {
   const lines = [];
   for (const i of C.items.filter((i) => applies(i, o.id))) {
     const q = i.required ? 1 : p.items[i.id] || 0;
-    if (q) lines.push({ name: i.name + (q > 1 ? ` ×${q}` : ''), cents: q * i.price_cents });
+    if (q) lines.push(covered(sec, i) ? { name: `${i.name} — covered by assistance`, cents: 0 } : { name: i.name + (q > 1 ? ` ×${q}` : ''), cents: q * i.price_cents });
   }
   const sum = lines.reduce((t, l) => t + l.cents, 0);
   // On the waitlist with a deposit: they pay today (at least the plan minimum) to hold their place.
@@ -757,7 +777,7 @@ function renderSummary() {
     const name = `${p.firstName} ${p.lastName}`.trim() || `Player ${n + 1}`;
     names.push(p.firstName || `Player ${n + 1}`);
     total += cost.total;
-    if (cost.total > 0 && (!cost.waits || cost.deposit)) { payers++; down += downOf(sec); if (isReturner(sec) && matchOf(sec)?.downCents) locked++; }
+    if (cost.total > 0 && (!cost.waits || cost.deposit)) { payers++; down += Math.min(downOf(sec), cost.total); if (isReturner(sec) && matchOf(sec)?.downCents) locked++; }
     if (cost.deposit) deposits++;
     later += cost.later || 0;
     if (cost.waits && !cost.deposit) waiting++;
@@ -977,6 +997,7 @@ async function showDone() {
     if (e.target.matches('[name=first],[name=last],[name=dob]')) lookupReturning(sec);
     if (e.target.matches('[name^="returning-"]')) {
       sec._returning = e.target.value;
+      lookupAssist(sec);
       renderPlayer(sec);
       // Returners usually go back to the program they're expected in; pick it for them.
       pickSuggested(sec);

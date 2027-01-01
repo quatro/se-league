@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
+import * as A from '../lib/assistance.js'
 import { z } from 'zod'
 import { config } from '../config.js'
 import { db } from '../db.js'
@@ -308,6 +309,14 @@ const contactBody = z.object({ name: z.string().max(120).optional(), email: z.st
 admin.post('/kids/:id/contacts', wrap((req) => { saveContact(p(req, 'id'), contactBody.parse(req.body), actor(req)); return { ok: true, message: 'Contact saved' } }))
 admin.delete('/contacts/:id', wrap((req) => { deleteContact(p(req, 'id'), actor(req)) }))
 admin.post('/contacts/import', wrap((req) => importContacts(z.object({ text: z.string().min(1).max(2_000_000) }).parse(req.body).text, actor(req))))
+
+// Fayette County registration assistance: approved players for a season
+admin.get('/assistance', wrap((req) => A.assistanceList(String(req.query.season ?? ''))))
+admin.post('/assistance', wrap((req) => {
+  const b = z.object({ seasonId: z.string(), kidId: z.string().optional(), first: z.string().max(80).optional(), last: z.string().max(80).optional(), birthdate: z.string().max(20).optional(), note: z.string().max(500).default('') }).parse(req.body)
+  return b.kidId ? A.approveAssistance(b.seasonId, b.kidId, b.note, actor(req)) : A.addAssistedPlayer(b.seasonId, b.first ?? '', b.last ?? '', b.birthdate ?? '', b.note, actor(req))
+}))
+admin.delete('/assistance/:season/:kid', wrap((req) => A.removeAssistance(p(req, 'season'), p(req, 'kid'), actor(req))))
 
 // outreach: emailing returning families to register early
 const outreachBody = z.object({ seasonId: z.string(), campaignId: z.string(), subject: z.string().max(300), body: z.string().max(10_000),

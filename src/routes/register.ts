@@ -1,4 +1,5 @@
 import express, { Router, type NextFunction, type Request, type Response } from 'express'
+import { assistedKid } from '../lib/assistance.js'
 import { z } from 'zod'
 import { config } from '../config.js'
 import { requireAdmin, throttled, noteFailure } from '../lib/auth.js'
@@ -74,6 +75,15 @@ register.get('/api/register/:slug/returning', wrap((req, res) => {
   const c = openCampaign(req)
   const q = (k: string) => String(req.query[k] ?? '').slice(0, 80)
   return { matches: C.returningMatches(c, q('first'), q('last'), q('dob')) }
+}))
+
+// Fayette County assistance: is this player (name + birthdate, or the returner the family confirmed) approved?
+// Only a yes/no, so the form can show the covered fee; checkout decides again on its own.
+register.get('/api/register/:slug/assist', wrap((req, res) => {
+  if (tooManyLookups(req)) return res.status(429).json({ error: 'Too many lookups — please wait a few minutes.' })
+  const c = openCampaign(req)
+  const q = (k: string) => String(req.query[k] ?? '').slice(0, 80)
+  return { assisted: !!assistedKid(c.season_id, q('first'), q('last'), q('dob'), q('returning') || null) }
 }))
 
 // Brothers and sisters of a returning player, when the parent's email or phone is on file for them.
